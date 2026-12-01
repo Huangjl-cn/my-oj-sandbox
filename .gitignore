@@ -10,6 +10,8 @@ replay_pid*
 /deploy/oj-sandbox/
 # 执行用户代码时的临时目录
 /tmpCode/
+# runner/build.sh 构建的 oj-runner
+/runner/build/
 
 ### 秘密与本机配置 ###
 .env
