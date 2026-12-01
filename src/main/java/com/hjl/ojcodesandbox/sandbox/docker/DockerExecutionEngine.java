@@ -6,6 +6,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
@@ -81,6 +82,11 @@ public class DockerExecutionEngine {
      * 编译超时：受调用方 60s 总预算约束（需给运行阶段留出空间），因此不能超过 30s。
      */
     private static final long COMPILE_TIMEOUT_MILLIS = 30_000L;
+
+    /**
+     * 命令的输出流结束后，Docker 记下退出码可能还要一会儿（容器里刚有进程被 OOM 杀掉时更明显），最多等这么久
+     */
+    private static final long EXIT_CODE_WAIT_MILLIS = 2_000L;
 
     /**
      * 请求没带时间上限（旧调用方）时每个用例的 CPU 时间上限
@@ -512,8 +518,26 @@ public class DockerExecutionEngine {
         if (!completed) {
             return new DockerCommandResult(null, toUtf8(stdout), toUtf8(stderr), timeMillis, true, truncated);
         }
-        Long exitCode = dockerClient.inspectExecCmd(exec.getId()).exec().getExitCodeLong();
+        Long exitCode = waitForExitCode(dockerClient, exec.getId());
         return new DockerCommandResult(exitCode, toUtf8(stdout), toUtf8(stderr), timeMillis, false, truncated);
+    }
+
+    /**
+     * 等 Docker 把命令标记为结束再读退出码；等不到返回 null
+     */
+    private static Long waitForExitCode(DockerClient dockerClient, String execId) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(EXIT_CODE_WAIT_MILLIS);
+        for (;;) {
+            InspectExecResponse inspect = dockerClient.inspectExecCmd(execId).exec();
+            if (!Boolean.TRUE.equals(inspect.isRunning()) && inspect.getExitCodeLong() != null) {
+                return inspect.getExitCodeLong();
+            }
+            if (System.nanoTime() > deadline) {
+                log.warn("Docker did not record the exit code of exec {} within {} ms", execId, EXIT_CODE_WAIT_MILLIS);
+                return null;
+            }
+            Thread.sleep(10L);
+        }
     }
 
     private SandboxExecutionResult compileFailure(String diagnostic, DockerLanguageDefinition languageDefinition,

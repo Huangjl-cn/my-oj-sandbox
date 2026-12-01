@@ -612,7 +612,7 @@ class DockerSandboxIntegrationTest {
         ExecuteCodeResponse response = execute("python", "data = b'x' * (700 * 1024 * 1024)\nprint(len(data))",
                 Collections.singletonList(inputCase("")));
 
-        assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), response.getStatus());
+        assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), response.getStatus(), response.getJudgeInfo().getMessage());
         assertTrue(response.getJudgeInfo().getMessage().startsWith("Memory Limit Exceeded"),
                 response.getJudgeInfo().getMessage());
     }
