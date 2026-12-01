@@ -24,6 +24,7 @@ import com.hjl.ojcodesandbox.sandbox.runner.RunnerCaseResult;
 import com.hjl.ojcodesandbox.sandbox.runner.RunnerOutputParser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.system.ApplicationHome;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayOutputStream;
@@ -110,9 +111,9 @@ public class DockerExecutionEngine {
     private static final int SANDBOX_GID = 65534;
 
     /**
-     * 宿主机上 oj-runner 的路径（静态编译的单个可执行文件），只读挂进运行容器
+     * 宿主机上 oj-runner 的路径（静态编译的单个可执行文件），只读挂进运行容器；留空时自己找，见 resolveRunner
      */
-    @Value("${codesandbox.runner-path}")
+    @Value("${codesandbox.runner-path:}")
     private String runnerPath;
 
     /**
@@ -315,23 +316,32 @@ public class DockerExecutionEngine {
         return DiagnosticSanitizer.exitCodeDiagnostic(result.shellExitCode(), result.getMemoryKb());
     }
 
+    /**
+     * 找 oj-runner：配置了 codesandbox.runner-path 就用它；没配时依次找 jar 所在目录的 runner/oj-runner
+     * （部署包的布局）和工作目录下的 runner/build/oj-runner（本地 runner/build.sh 的产物）。
+     */
     private Path resolveRunner() {
-        if (StrUtil.isBlank(runnerPath)) {
-            throw new RunnerUnavailableException("oj-runner path is not configured (codesandbox.runner-path)");
+        List<Path> candidates = new ArrayList<>();
+        if (StrUtil.isNotBlank(runnerPath)) {
+            candidates.add(Paths.get(System.getProperty("user.dir")).resolve(runnerPath));
+        } else {
+            File jarDirectory = new ApplicationHome(DockerExecutionEngine.class).getDir();
+            if (jarDirectory != null) {
+                candidates.add(jarDirectory.toPath().resolve("runner").resolve("oj-runner"));
+            }
+            candidates.add(Paths.get(System.getProperty("user.dir"), "runner", "build", "oj-runner"));
         }
-        Path path = Paths.get(runnerPath);
-        if (!path.isAbsolute()) {
-            path = Paths.get(System.getProperty("user.dir")).resolve(path);
+        for (Path path : candidates) {
+            if (Files.isRegularFile(path) && Files.isExecutable(path)) {
+                try {
+                    // 挂载在建容器时解析，提前解析掉 current 这类软链接
+                    return path.toRealPath();
+                } catch (IOException e) {
+                    throw new RunnerUnavailableException("oj-runner path cannot be resolved: " + path);
+                }
+            }
         }
-        if (!Files.isRegularFile(path) || !Files.isExecutable(path)) {
-            throw new RunnerUnavailableException("oj-runner is missing or not executable: " + path);
-        }
-        try {
-            // 挂载在建容器时解析，提前解析掉 current 这类软链接
-            return path.toRealPath();
-        } catch (IOException e) {
-            throw new RunnerUnavailableException("oj-runner path cannot be resolved: " + path);
-        }
+        throw new RunnerUnavailableException("oj-runner is missing or not executable: " + candidates);
     }
 
     /**

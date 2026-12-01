@@ -10,5 +10,6 @@ server:
 # IDE 运行时加 VM 参数 -Dspring.profiles.active=dev；服务器由 systemd 环境文件设为 prod。
 
 codesandbox:
-  # 宿主机上 oj-runner 的路径（runner/build.sh 构建），只读挂进运行容器；服务器由 systemd 环境文件指到当前版本里的那一份
-  runner-path: ${CODESANDBOX_RUNNER_PATH:runner/build/oj-runner}
+  # 宿主机上 oj-runner 的路径，只读挂进运行容器。留空时先找 jar 所在目录的 runner/oj-runner（部署包的布局），
+  # 再找工作目录下的 runner/build/oj-runner（本地 runner/build.sh 的产物）
+  runner-path: ${CODESANDBOX_RUNNER_PATH:}
