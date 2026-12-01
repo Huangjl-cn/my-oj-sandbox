@@ -213,9 +213,9 @@ Segmentation fault (exit 139)
    属于取舍）；若想让输出更接近原生 traceback 可加入保留规则。
 5. **栈帧数量上限**：当前靠"20 行截断 + 连续去重"间接控制帧数量；可显式限制
    「最多保留 N 个用户帧」（如 3 个），给错误头/源码片段留出更稳定的空间。
-6. **超时语义提示**：`DockerExecutionEngine` 运行超时文案已追加
-   `(possible infinite loop or recursion)`，但未按语言细分；C++ `-O2` 下递归会被
-   GCC 编译为死循环（实测汇编为 `jmp` 自旋），该提示是对此类场景的主要线索。
+6. **超时语义提示**：超时由 oj-runner 判定，结果第一行是 `Time Limit Exceeded`，
+   第二行说明是 CPU 时间超限还是墙钟时间超限（睡眠、等待）；未按语言细分。C++ `-O2`
+   下递归可能被 GCC 编译为死循环（实测汇编为 `jmp` 自旋），表现为 CPU 时间超限。
 7. **多文件源码假设**：`sanitizePath` 与 `referencesSource` 都以单一 `sourceFileName`
    为锚点；若用户代码依赖同目录其他文件，相关报错行不会被识别为"源文件引用"。
 

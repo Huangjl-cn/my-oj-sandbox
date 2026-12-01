@@ -18,6 +18,8 @@ my-oj/
 │   ├── docker/
 │   │   ├── java-gson/Dockerfile
 │   │   └── cpp-nlohmann-json/Dockerfile
+│   ├── runner/
+│   │   └── oj-runner
 │   └── runtime/
 │       └── java8/
 └── docker-compose.yml
@@ -95,11 +97,11 @@ curl http://127.0.0.1:8100/health
 
 安装脚本依次：
 
-1. 使用 `SHA256SUMS` 校验 JAR、Java 8 和安装脚本，并确认包内 Java 是固定的 Temurin 版本。
+1. 使用 `SHA256SUMS` 校验 JAR、Java 8、oj-runner 和安装脚本，并确认包内 Java 是固定的 Temurin 版本。
 2. 启用 Docker 服务。
 3. 创建专用的 `oj-sandbox` 系统账号并加入 Docker 组，创建工作目录、日志目录和配置目录。
-4. 将当前包复制为 `/opt/oj-code-sandbox/releases` 下的不可变版本，原子切换 `/opt/oj-code-sandbox/current` 软链接。
-5. 写入服务专用的环境文件（`JAVA_HOME`、`PATH`、Docker 地址、Spring profile 等）和 systemd unit。
+4. 将当前包（JAR、Java 8、`runner/oj-runner`）复制为 `/opt/oj-code-sandbox/releases` 下的不可变版本，原子切换 `/opt/oj-code-sandbox/current` 软链接。oj-runner 属主 root、所有人可执行：它只读挂进运行容器，在容器里以 root 身份运行。
+5. 写入服务专用的环境文件（`JAVA_HOME`、`PATH`、Docker 地址、Spring profile、`CODESANDBOX_RUNNER_PATH` 等）和 systemd unit。
 6. 确认服务账号能读写 Docker socket，检查五种语言所需的镜像并提示缺失项。
 7. 停止旧服务、启动新服务，等待 `/health` 通过。
 
@@ -133,9 +135,15 @@ sudo journalctl -u oj-code-sandbox -f
 
 ## 更新和回滚
 
-上传并解压新部署包，再执行新目录中的 `install.sh`。脚本会安装一个新版本、切换 `current` 并重启服务；旧版本仍保留在 `releases` 中。旧版本不会自动删除，且每个版本都带一份完整的 JRE，需要定期手动删除不再需要回滚的版本。
+第一次安装用上面的 `install.sh`，之后的更新走自动部署：
 
-需要回滚时，将 `current` 重新指向旧版本，然后重启：
+- 合进 master 后，GitHub Actions（`.github/workflows/deploy.yml`）打离线部署包；在 `production` 环境批准后，通过 SSH 交给服务器上的 `deploy.sh sandbox <提交号>`（脚本在 my-oj-backend 仓库的 `deploy/server/`，和前后端共用部署账号和钥匙）。
+- `deploy.sh` 校验 `SHA256SUMS`，把 jar、Java 8 和 oj-runner 放进 `/opt/oj-code-sandbox/releases/<时间-提交号>`，切换 `current`，重启服务，等 `/health`；不通过就切回上一版。保留最近 5 个版本。
+- 开通前要在服务器上运行一次 `sudo bash setup-server.sh --sandbox`（同在 my-oj-backend 仓库）：让部署账号能写 `releases/`、切换 `current`，并且只能用 sudo 执行 `systemctl restart oj-code-sandbox` 这一条命令；再给沙箱仓库生成一把自己的部署钥匙，服务器上限定它只能部署、回滚沙箱（`deploy.sh --only sandbox`）。
+- 沙箱仓库的 Settings → Environments 里建 `production` 环境，填上 `setup-server.sh --sandbox` 打印的 `DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_KNOWN_HOSTS`、`DEPLOY_SSH_KEY`。
+- 手动重新执行 `install.sh` 会把 `/opt/oj-code-sandbox` 的权限改回只有 root 能写，之后要再运行一次 `setup-server.sh --sandbox`。
+
+回滚：在服务器上执行 `sudo -u deploy /opt/my-oj-deploy/deploy.sh rollback sandbox`，或者手动把 `current` 指回旧版本再重启：
 
 ```bash
 sudo ln -sfn /opt/oj-code-sandbox/releases/<旧版本> /opt/oj-code-sandbox/current

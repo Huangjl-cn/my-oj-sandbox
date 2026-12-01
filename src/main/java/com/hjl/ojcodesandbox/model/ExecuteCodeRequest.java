@@ -18,4 +18,9 @@ public class ExecuteCodeRequest {
     private String language;
 
     private List<ExecuteCaseRequest> cases;
+
+    /**
+     * 每个用例的 CPU 时间上限（毫秒，已含语言补偿）；不传时用沙箱默认值
+     */
+    private Long timeLimit;
 }

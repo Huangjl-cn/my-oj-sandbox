@@ -40,6 +40,9 @@ public class DockerCodeSandboxDispatcher implements CodeSandbox {
             if (executeCase == null) {
                 return SandboxResponseFactory.systemError("Case at index " + caseIndex + " is required");
             }
+            if (executeCase.getInput() == null) {
+                executeCase.setInput("");
+            }
             if (executeCase.getArgs() == null) {
                 executeCase.setArgs(Collections.emptyList());
             }
@@ -49,6 +52,9 @@ public class DockerCodeSandboxDispatcher implements CodeSandbox {
                             + " index " + argIndex + " is required");
                 }
             }
+        }
+        if (executeCodeRequest.getTimeLimit() != null && executeCodeRequest.getTimeLimit() <= 0L) {
+            return SandboxResponseFactory.systemError("Time limit must be positive");
         }
         if (executeCodeRequest.getCode() == null) {
             return SandboxResponseFactory.systemError("Source code is required");
