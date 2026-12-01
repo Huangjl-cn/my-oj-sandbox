@@ -135,9 +135,15 @@ sudo journalctl -u oj-code-sandbox -f
 
 ## 更新和回滚
 
-上传并解压新部署包，再执行新目录中的 `install.sh`。脚本会安装一个新版本、切换 `current` 并重启服务；旧版本仍保留在 `releases` 中。旧版本不会自动删除，且每个版本都带一份完整的 JRE，需要定期手动删除不再需要回滚的版本。
+第一次安装用上面的 `install.sh`，之后的更新走自动部署：
 
-需要回滚时，将 `current` 重新指向旧版本，然后重启：
+- 合进 master 后，GitHub Actions（`.github/workflows/deploy.yml`）打离线部署包；在 `production` 环境批准后，通过 SSH 交给服务器上的 `deploy.sh sandbox <提交号>`（脚本在 my-oj-backend 仓库的 `deploy/server/`，和前后端共用部署账号和钥匙）。
+- `deploy.sh` 校验 `SHA256SUMS`，把 jar、Java 8 和 oj-runner 放进 `/opt/oj-code-sandbox/releases/<时间-提交号>`，切换 `current`，重启服务，等 `/health`；不通过就切回上一版。保留最近 5 个版本。
+- 开通前要在服务器上运行一次 `sudo bash setup-server.sh --sandbox`（同在 my-oj-backend 仓库）：让部署账号能写 `releases/`、切换 `current`，并且只能用 sudo 执行 `systemctl restart oj-code-sandbox` 这一条命令。
+- 沙箱仓库的 Settings → Environments 里要有 `production` 环境，填上和后端相同的 `DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_SSH_KEY`、`DEPLOY_KNOWN_HOSTS`。
+- 手动重新执行 `install.sh` 会把 `/opt/oj-code-sandbox` 的权限改回只有 root 能写，之后要再运行一次 `setup-server.sh --sandbox`。
+
+回滚：在服务器上执行 `sudo -u deploy /opt/my-oj-deploy/deploy.sh rollback sandbox`，或者手动把 `current` 指回旧版本再重启：
 
 ```bash
 sudo ln -sfn /opt/oj-code-sandbox/releases/<旧版本> /opt/oj-code-sandbox/current

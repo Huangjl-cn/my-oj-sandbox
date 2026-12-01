@@ -52,6 +52,7 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - 加载 Spring 上下文的测试加 `@ActiveProfiles("dev")`。
 - 依赖 Docker 的测试必须用 `@EnabledIfEnvironmentVariable(named = "RUN_DOCKER_TESTS", matches = "true")` 控制，保证 `mvn test` 在没有 Docker 的机器上通过。
 - 改动进程执行、挂载、网络、资源限制或鉴权时，补充回归测试；runner 的行为（输入、计时、计内存、超限、清理、降权）只能靠 Docker 集成测试验证。
+- 部署（`.github/workflows/deploy.yml`）：合进 master 后打离线部署包，`production` 环境批准后交给服务器上的 `deploy.sh sandbox`（在 my-oj-backend 仓库），见 `docs/server-deployment.md`。仓库公开，Actions 日志所有人可见，工作流里不打印任何秘密和服务器信息。
 - CI（`.github/workflows/ci.yml`）有两个任务：`check` 跑编译和单元测试；`docker` 构建 oj-runner、准备五种语言镜像，跑 Docker 集成测试，并在日志里打印各语言空程序的 CPU 时间和内存（`[baseline]`），作为后端语言补偿的依据。
 - `SandboxAuthFilterTest` 使用固定的开发密钥对，用来同时验证两个仓库的开发配置配对，不要换成临时生成的密钥。
 
