@@ -1,6 +1,7 @@
 # 每次 push 和提 PR 都跑一遍：
 #   check：编译 + 单元测试（不需要 Docker）；
-#   docker：构建 oj-runner、准备五种语言镜像，跑真实 Docker 的集成测试。
+#   docker：构建 oj-runner、准备五种语言镜像，跑真实 Docker 的集成测试；
+#   package：和部署时一样打离线部署包，检查包的内容（部署只在 master 上跑，这里提前发现打包问题）。
 name: CI
 
 on:
@@ -76,3 +77,43 @@ jobs:
           name: docker-surefire-reports
           path: target/surefire-reports/
           retention-days: 7
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 拉代码
+        uses: actions/checkout@v7
+
+      - name: 安装 JDK 8
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: 打离线部署包（和 deploy.yml 相同）
+        run: |
+          bash deploy/package-oj-sandbox.sh
+          tar -czhf sandbox.tar.gz -C deploy/oj-sandbox .
+          ls -lh sandbox.tar.gz
+
+      - name: 检查包的内容
+        run: |
+          mkdir check
+          tar -xzf sandbox.tar.gz -C check
+          cd check
+          sha256sum --check --strict --quiet SHA256SUMS
+          test "$(find . -maxdepth 1 -name '*.jar' | wc -l)" = 1
+          test -x runtime/java8/bin/java
+          test -x runner/oj-runner
+          test -z "$(find . ! -type f ! -type d)"
+          runtime/java8/bin/java -version 2>&1 | head -n 1
+          file runner/oj-runner
+
+      - name: 上传部署包（只保留一天，用来核对）
+        uses: actions/upload-artifact@v7
+        with:
+          name: sandbox-package
+          path: sandbox.tar.gz
+          retention-days: 1
