@@ -113,6 +113,10 @@ main() {
         "${BUNDLE_DIRECTORY}/docker/java-gson/Dockerfile"
     install -m 0644 "${SCRIPT_DIRECTORY}/docker/cpp-nlohmann-json/Dockerfile" \
         "${BUNDLE_DIRECTORY}/docker/cpp-nlohmann-json/Dockerfile"
+    log "Building oj-runner"
+    bash "${REPOSITORY_DIRECTORY}/runner/build.sh"
+    install -d -m 0755 "${BUNDLE_DIRECTORY}/runner"
+    install -m 0755 "${REPOSITORY_DIRECTORY}/runner/build/oj-runner" "${BUNDLE_DIRECTORY}/runner/oj-runner"
     tar -xzf "${JAVA_ARCHIVE_PATH}" -C "${BUNDLE_DIRECTORY}/runtime/java8" --strip-components=1
     [[ -x "${BUNDLE_DIRECTORY}/runtime/java8/bin/java" ]] \
         || fail "Temurin archive does not contain bin/java"

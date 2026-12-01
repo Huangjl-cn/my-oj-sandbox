@@ -56,6 +56,7 @@ Usage:
 The script is offline. The directory containing install.sh must contain:
   exactly one non-empty .jar file
   runtime/java8/bin/java
+  runner/oj-runner
   SHA256SUMS
 
 Optional environment variables:
@@ -96,6 +97,8 @@ resolve_application_bundle() {
     [[ -f "${APPLICATION_DIRECTORY}/SHA256SUMS" ]] || fail "SHA256SUMS is not in ${APPLICATION_DIRECTORY}"
     [[ -x "${APPLICATION_DIRECTORY}/runtime/java8/bin/java" ]] \
         || fail "Bundled Java 8 runtime is missing: ${APPLICATION_DIRECTORY}/runtime/java8/bin/java"
+    [[ -x "${APPLICATION_DIRECTORY}/runner/oj-runner" ]] \
+        || fail "Bundled oj-runner is missing: ${APPLICATION_DIRECTORY}/runner/oj-runner"
 
     shopt -s nullglob
     jars=("${APPLICATION_DIRECTORY}"/*.jar)
@@ -182,6 +185,10 @@ install_release() {
         "${RELEASE_STAGING_DIRECTORY}/oj-code-sandbox.jar"
     cp -a "${APPLICATION_DIRECTORY}/runtime/java8/." "${RELEASE_STAGING_DIRECTORY}/runtime/java8/"
     chown -R root:"${SERVICE_GROUP}" "${RELEASE_STAGING_DIRECTORY}/runtime/java8"
+    # oj-runner 只读挂进运行容器，在容器里以 root 执行，所以属主是 root、所有人可执行
+    install -d -m 0750 -o root -g "${SERVICE_GROUP}" "${RELEASE_STAGING_DIRECTORY}/runner"
+    install -m 0755 -o root -g root "${APPLICATION_DIRECTORY}/runner/oj-runner" \
+        "${RELEASE_STAGING_DIRECTORY}/runner/oj-runner"
 
     mv -- "${RELEASE_STAGING_DIRECTORY}" "${release_directory}"
     RELEASE_STAGING_DIRECTORY=""
@@ -193,7 +200,7 @@ install_release() {
 
     java_directory="${CURRENT_RELEASE_LINK}/runtime/java8"
     release_jar="${CURRENT_RELEASE_LINK}/oj-code-sandbox.jar"
-    [[ -x "${java_directory}/bin/java" && -r "${release_jar}" ]] \
+    [[ -x "${java_directory}/bin/java" && -r "${release_jar}" && -x "${CURRENT_RELEASE_LINK}/runner/oj-runner" ]] \
         || fail "Installed release is incomplete: ${release_directory}"
     log "Installed release: ${release_directory}"
 }
@@ -205,6 +212,7 @@ PATH=${CURRENT_RELEASE_LINK}/runtime/java8/bin:/usr/local/sbin:/usr/local/bin:/u
 HOME=${STATE_DIRECTORY}
 DOCKER_HOST=unix:///var/run/docker.sock
 SPRING_PROFILES_ACTIVE=prod
+CODESANDBOX_RUNNER_PATH=${CURRENT_RELEASE_LINK}/runner/oj-runner
 LOGGING_FILE_PATH=${LOG_DIRECTORY}
 SERVER_ADDRESS=${SERVER_ADDRESS}
 SERVER_PORT=${SERVER_PORT}
@@ -301,6 +309,8 @@ verify_service_access() {
             || fail "Service user cannot read the installed JAR"
         runuser -u "${SERVICE_USER}" -- sh -c "test -x \"${CURRENT_RELEASE_LINK}/runtime/java8/bin/java\"" \
             || fail "Service user cannot execute the bundled Java runtime"
+        runuser -u "${SERVICE_USER}" -- sh -c "test -x \"${CURRENT_RELEASE_LINK}/runner/oj-runner\"" \
+            || fail "Service user cannot see the bundled oj-runner"
         runuser -u "${SERVICE_USER}" -- sh -c 'test -r /var/run/docker.sock' \
             || fail "Service user cannot read /var/run/docker.sock after joining the Docker group"
         runuser -u "${SERVICE_USER}" -- sh -c 'test -w /var/run/docker.sock' \

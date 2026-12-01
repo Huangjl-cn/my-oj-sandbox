@@ -53,4 +53,41 @@ class DockerCodeSandboxDispatcherTest {
         assertEquals("Sandbox error", response.getMessage());
         assertEquals("System Error\nUnsupported language: ruby", response.getJudgeInfo().getMessage());
     }
+
+    @Test
+    void fillsMissingInputWithEmptyText() {
+        CodeSandboxRegistry registry = mock(CodeSandboxRegistry.class);
+        CodeSandbox pythonSandbox = mock(CodeSandbox.class);
+        DockerCodeSandboxDispatcher dispatcher = new DockerCodeSandboxDispatcher(registry);
+        ExecuteCaseRequest executeCase = new ExecuteCaseRequest();
+        ExecuteCodeRequest request = ExecuteCodeRequest.builder()
+                .language("python")
+                .code("print(input())")
+                .timeLimit(1000L)
+                .cases(Collections.singletonList(executeCase))
+                .build();
+        when(registry.getSandbox(QuestionSubmitLanguageEnum.PYTHON)).thenReturn(pythonSandbox);
+
+        dispatcher.executeCode(request);
+
+        assertEquals("", executeCase.getInput());
+        assertEquals(Collections.emptyList(), executeCase.getArgs());
+        verify(pythonSandbox).executeCode(request);
+    }
+
+    @Test
+    void rejectsNonPositiveTimeLimit() {
+        DockerCodeSandboxDispatcher dispatcher = new DockerCodeSandboxDispatcher(mock(CodeSandboxRegistry.class));
+        ExecuteCodeRequest request = ExecuteCodeRequest.builder()
+                .language("python")
+                .code("print(1)")
+                .timeLimit(0L)
+                .cases(Collections.singletonList(ExecuteCaseRequest.builder().input("").build()))
+                .build();
+
+        ExecuteCodeResponse response = dispatcher.executeCode(request);
+
+        assertEquals(ExecuteStatusEnum.SYSTEM_ERROR.getValue(), response.getStatus());
+        assertEquals("System Error\nTime limit must be positive", response.getJudgeInfo().getMessage());
+    }
 }

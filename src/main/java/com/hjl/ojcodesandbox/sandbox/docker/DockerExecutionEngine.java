@@ -3,12 +3,15 @@ package com.hjl.ojcodesandbox.sandbox.docker;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CreateContainerResponse;
+import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
-import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
-import com.github.dockerjava.api.model.*;
+import com.github.dockerjava.api.model.AccessMode;
+import com.github.dockerjava.api.model.Bind;
+import com.github.dockerjava.api.model.Capability;
+import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.core.DockerClientBuilder;
 import com.github.dockerjava.core.command.ExecStartResultCallback;
 import com.hjl.ojcodesandbox.model.ExecuteCaseRequest;
@@ -17,25 +20,34 @@ import com.hjl.ojcodesandbox.sandbox.language.DockerLanguageDefinition;
 import com.hjl.ojcodesandbox.sandbox.result.DiagnosticSanitizer;
 import com.hjl.ojcodesandbox.sandbox.result.SandboxExecutionResult;
 import com.hjl.ojcodesandbox.sandbox.result.SandboxFailureType;
-import lombok.AccessLevel;
-import lombok.RequiredArgsConstructor;
+import com.hjl.ojcodesandbox.sandbox.runner.RunnerCaseResult;
+import com.hjl.ojcodesandbox.sandbox.runner.RunnerOutputParser;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayOutputStream;
-import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 在受限 Docker 容器中完成代码编译、逐用例运行和资源采集。
+ * 在受限 Docker 容器中编译代码，再用 oj-runner 在一个运行容器里依次跑完所有用例。
+ *
+ * <p>每次请求两个容器：编译容器（可写工作目录、2 核）和运行容器（只读工作目录、1 核）。
+ * 运行容器只启动一次，由 runner 负责每个用例的输入、计时（CPU 时间）、内存峰值、超限和用例之间的清理，
+ * 用户程序以 nobody 身份运行，见 runner/oj-runner.c。
  */
 @Slf4j
 @Component
@@ -44,6 +56,13 @@ public class DockerExecutionEngine {
     private static final String WORK_DIR_NAME = "tmpCode";
 
     private static final String CONTAINER_WORK_DIR = "/app";
+
+    /**
+     * 用例文件目录（相对工作目录）：&lt;i&gt;.in 是标准输入，&lt;i&gt;.args 是以 \0 分隔的追加参数
+     */
+    private static final String CASE_DIR_NAME = ".cases";
+
+    private static final String CONTAINER_RUNNER_PATH = "/oj-runner";
 
     private static final long MEMORY_LIMIT_BYTES = 512L * 1024L * 1024L;
 
@@ -62,21 +81,42 @@ public class DockerExecutionEngine {
      */
     private static final long COMPILE_TIMEOUT_MILLIS = 30_000L;
 
-    private static final long RUN_TIMEOUT_MILLIS = 8_000L;
+    /**
+     * 请求没带时间上限（旧调用方）时每个用例的 CPU 时间上限
+     */
+    public static final long DEFAULT_TIME_LIMIT_MILLIS = 8_000L;
 
-    private static final long CGROUP_READ_TIMEOUT_MILLIS = 1_000L;
+    /**
+     * 请求能设的最大 CPU 时间上限
+     */
+    public static final long MAX_TIME_LIMIT_MILLIS = 10_000L;
 
     private static final int OUTPUT_LIMIT_BYTES = 1024 * 1024;
 
-    private static final String READ_CGROUP_MEMORY_PEAK_COMMAND =
-            "if [ -r /sys/fs/cgroup/memory.peak ]; then cat /sys/fs/cgroup/memory.peak; "
-                    + "elif [ -r /sys/fs/cgroup/memory/memory.max_usage_in_bytes ]; then "
-                    + "cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes; "
-                    + "elif [ -r /sys/fs/cgroup/memory.max_usage_in_bytes ]; then "
-                    + "cat /sys/fs/cgroup/memory.max_usage_in_bytes; fi";
+    private static final int TOTAL_OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024;
+
+    private static final int STDERR_LIMIT_BYTES = 64 * 1024;
 
     /**
-     * 为一次请求创建容器，编译一次代码并按输入顺序逐个运行。
+     * 用户程序的栈上限：放宽到 256MB，C++ 深递归不会因为默认 8MB 栈而崩（内存总量仍受容器限制）
+     */
+    private static final long STACK_LIMIT_KB = 256L * 1024L;
+
+    /**
+     * 用户程序降到的身份（nobody）
+     */
+    private static final int SANDBOX_UID = 65534;
+
+    private static final int SANDBOX_GID = 65534;
+
+    /**
+     * 宿主机上 oj-runner 的路径（静态编译的单个可执行文件），只读挂进运行容器
+     */
+    @Value("${codesandbox.runner-path}")
+    private String runnerPath;
+
+    /**
+     * 为一次请求编译一次代码，再按输入顺序运行全部用例。
      *
      * @param request            代码执行请求
      * @param languageDefinition 语言执行定义
@@ -90,81 +130,53 @@ public class DockerExecutionEngine {
         String runContainerId = null;
 
         try {
-            // 编译容器与运行容器共享请求目录，但使用不同 cgroup 隔离资源统计。
             sourceFile = saveSourceCode(request.getCode(), languageDefinition.getSourceFileName());
+            File workingDirectory = sourceFile.getParentFile();
             dockerClient = createDockerClient();
-            compileContainerId = createContainer(
-                    dockerClient, sourceFile.getParentFile(), languageDefinition, AccessMode.rw, COMPILE_CPU_LIMIT);
+            compileContainerId = createContainer(dockerClient, workingDirectory, languageDefinition,
+                    AccessMode.rw, COMPILE_CPU_LIMIT, null);
             dockerClient.startContainerCmd(compileContainerId).exec();
 
-            DockerCommandResult compileResult = executeCommand(
-                    dockerClient,
-                    compileContainerId,
-                    languageDefinition.getCompileCommand(),
-                    COMPILE_TIMEOUT_MILLIS
-            );
+            DockerCommandResult compileResult = executeCommand(dockerClient, compileContainerId,
+                    languageDefinition.getCompileCommand(), null, COMPILE_TIMEOUT_MILLIS, OUTPUT_LIMIT_BYTES);
             if (compileResult.isTimedOut()) {
-                return compileFailure(new ArrayList<>(),
-                        "Compilation timed out after " + COMPILE_TIMEOUT_MILLIS + " ms",
-                        languageDefinition, compileResult.getMemoryKb(), compileResult.getTimeMillis());
+                return compileFailure("Compilation timed out after " + COMPILE_TIMEOUT_MILLIS + " ms",
+                        languageDefinition, compileResult.getTimeMillis());
             }
             if (compileResult.getExitCode() == null) {
                 return systemFailure(new ArrayList<>(), "Unable to read compiler exit code");
             }
             if (compileResult.getExitCode() != 0L) {
-                return compileFailure(new ArrayList<>(), diagnosticOf(compileResult), languageDefinition,
-                        compileResult.getMemoryKb(), compileResult.getTimeMillis());
+                return compileFailure(compileDiagnostic(compileResult), languageDefinition,
+                        compileResult.getTimeMillis());
             }
             removeContainer(dockerClient, compileContainerId);
             compileContainerId = null;
 
-            List<String> outputs = new ArrayList<>();
-            long maxMemoryKb = 0L;
-            long maxTimeMillis = 0L;
-            List<ExecuteCaseRequest> cases = request.getCases();
-            if (!cases.isEmpty()) {
-                runContainerId = createContainer(
-                        dockerClient, sourceFile.getParentFile(), languageDefinition, AccessMode.ro, CPU_LIMIT);
+            List<ExecuteCaseRequest> cases = request.getCases() == null
+                    ? Collections.emptyList() : request.getCases();
+            if (cases.isEmpty()) {
+                return SandboxExecutionResult.success(new ArrayList<>(), 0L, 0L);
             }
-            // 每个用例重启同一运行容器，重置 cgroup 和临时文件并清除残留子进程。
-            for (ExecuteCaseRequest executeCase : cases) {
-                dockerClient.startContainerCmd(runContainerId).exec();
-                DockerCommandResult runResult;
-                try {
-                    runResult = executeCommand(
-                            dockerClient,
-                            runContainerId,
-                            languageDefinition.getRunCommand(executeCase.getArgs()),
-                            RUN_TIMEOUT_MILLIS
-                    );
-                } finally {
-                    killContainer(dockerClient, runContainerId);
-                }
-                maxMemoryKb = Math.max(maxMemoryKb, runResult.getMemoryKb());
-                maxTimeMillis = Math.max(maxTimeMillis, runResult.getTimeMillis());
-                outputs.add(runResult.getStandardOutput());
+            Path runner = resolveRunner();
+            writeCases(workingDirectory, cases);
+            runContainerId = createContainer(dockerClient, workingDirectory, languageDefinition,
+                    AccessMode.ro, CPU_LIMIT, runner);
+            dockerClient.startContainerCmd(runContainerId).exec();
 
-                if (runResult.isTimedOut()) {
-                    return runtimeFailure(outputs, runTimeoutMessage(),
-                            languageDefinition, maxMemoryKb, maxTimeMillis);
-                }
-                if (runResult.isOutputTruncated()) {
-                    return runtimeFailure(outputs, "Output Limit Exceeded", languageDefinition,
-                            maxMemoryKb, maxTimeMillis);
-                }
-                if (runResult.getExitCode() == null) {
-                    return systemFailure(outputs, "Unable to read program exit code");
-                }
-                if (runResult.getExitCode() != 0L) {
-                    return runtimeFailure(outputs, diagnosticOf(runResult), languageDefinition,
-                            maxMemoryKb, maxTimeMillis);
-                }
-            }
-            return SandboxExecutionResult.success(outputs, maxMemoryKb, maxTimeMillis);
+            long timeLimit = timeLimitOf(request);
+            long wallLimit = wallLimitOf(timeLimit);
+            DockerCommandResult runnerResult = executeCommand(dockerClient, runContainerId,
+                    runnerCommand(languageDefinition, cases.size(), timeLimit, wallLimit), "0:0",
+                    cases.size() * (wallLimit + 1_000L) + 5_000L, runnerOutputLimit(cases.size()));
+            return toExecutionResult(runnerResult, cases.size(), timeLimit, wallLimit, languageDefinition);
         } catch (NotFoundException e) {
             log.error("Docker resource is unavailable for image={}", languageDefinition.getImage(), e);
             return systemFailure(new ArrayList<>(), "Required Docker image is unavailable: "
                     + languageDefinition.getImage());
+        } catch (RunnerUnavailableException e) {
+            log.error("oj-runner is unavailable: {}", e.getMessage());
+            return systemFailure(new ArrayList<>(), e.getMessage());
         } catch (Exception e) {
             log.error("Docker sandbox execution failed for language={}", languageDefinition.getLanguage().getValue(), e);
             return systemFailure(new ArrayList<>(), "Docker sandbox execution failed");
@@ -177,7 +189,154 @@ public class DockerExecutionEngine {
     }
 
     /**
-     * 将源代码写入本次请求的唯一工作目录。
+     * 请求里的时间上限，没带时用默认值，最多 MAX_TIME_LIMIT_MILLIS
+     */
+    static long timeLimitOf(ExecuteCodeRequest request) {
+        Long requested = request.getTimeLimit();
+        if (requested == null || requested <= 0L) {
+            return DEFAULT_TIME_LIMIT_MILLIS;
+        }
+        return Math.min(requested, MAX_TIME_LIMIT_MILLIS);
+    }
+
+    /**
+     * 墙钟上限：CPU 上限的两倍再加 1 秒，只用来掐断睡眠、死等的程序
+     */
+    static long wallLimitOf(long timeLimit) {
+        return timeLimit * 2L + 1_000L;
+    }
+
+    /**
+     * 每个用例一行 JSON，输出和标准错误是 base64（约 4/3 倍），再留些余量
+     */
+    static int runnerOutputLimit(int caseCount) {
+        long raw = TOTAL_OUTPUT_LIMIT_BYTES + (long) caseCount * (STDERR_LIMIT_BYTES + 512L);
+        return (int) Math.min(Integer.MAX_VALUE - 8L, raw * 4L / 3L + 64L * 1024L);
+    }
+
+    static String[] runnerCommand(DockerLanguageDefinition languageDefinition, int caseCount,
+                                  long timeLimit, long wallLimit) {
+        List<String> command = new ArrayList<>(Arrays.asList(
+                CONTAINER_RUNNER_PATH,
+                "--case-dir", CONTAINER_WORK_DIR + "/" + CASE_DIR_NAME,
+                "--cases", String.valueOf(caseCount),
+                "--cpu-ms", String.valueOf(timeLimit),
+                "--wall-ms", String.valueOf(wallLimit),
+                "--output-limit", String.valueOf(OUTPUT_LIMIT_BYTES),
+                "--total-output-limit", String.valueOf(TOTAL_OUTPUT_LIMIT_BYTES),
+                "--stderr-limit", String.valueOf(STDERR_LIMIT_BYTES),
+                "--stack-kb", String.valueOf(STACK_LIMIT_KB),
+                "--uid", String.valueOf(SANDBOX_UID),
+                "--gid", String.valueOf(SANDBOX_GID),
+                "--clean", "/tmp",
+                "--kill-all",
+                "--"));
+        command.addAll(Arrays.asList(languageDefinition.getRunCommand(Collections.emptyList())));
+        return command.toArray(new String[0]);
+    }
+
+    /**
+     * 把 runner 的输出转成执行结果：第一个没通过的用例决定结论，时间和内存取所有用例的最大值。
+     */
+    static SandboxExecutionResult toExecutionResult(DockerCommandResult runnerResult, int caseCount,
+                                                    long timeLimit, long wallLimit,
+                                                    DockerLanguageDefinition languageDefinition) {
+        if (runnerResult.isTimedOut()) {
+            return systemFailure(new ArrayList<>(), "oj-runner did not finish in time");
+        }
+        List<RunnerCaseResult> results;
+        try {
+            results = RunnerOutputParser.parse(runnerResult.getStandardOutput());
+        } catch (IllegalArgumentException e) {
+            return systemFailure(new ArrayList<>(), e.getMessage());
+        }
+        if (runnerResult.getExitCode() == null || runnerResult.getExitCode() != 0L) {
+            return systemFailure(new ArrayList<>(), "oj-runner failed (exit " + runnerResult.getExitCode() + ")"
+                    + (StrUtil.isBlank(runnerResult.getStandardError()) ? "" : ": "
+                    + runnerResult.getStandardError().trim()));
+        }
+
+        List<String> outputs = new ArrayList<>();
+        long maxMemoryKb = 0L;
+        long maxTimeMillis = 0L;
+        String sourceFileName = languageDefinition.getSourceFileName();
+        for (RunnerCaseResult result : results) {
+            maxMemoryKb = Math.max(maxMemoryKb, result.getMemoryKb());
+            maxTimeMillis = Math.max(maxTimeMillis, result.getCpuMillis());
+            switch (result.getStatus()) {
+                case OK:
+                    outputs.add(result.getStandardOutput());
+                    continue;
+                case SE:
+                    return systemFailure(outputs, result.getStandardError());
+                case TLE:
+                    outputs.add(result.getStandardOutput());
+                    return runtimeFailure(outputs, "Time Limit Exceeded",
+                            timeLimitDetail(result, timeLimit, wallLimit), sourceFileName, maxMemoryKb, maxTimeMillis);
+                case MLE:
+                    outputs.add(result.getStandardOutput());
+                    return runtimeFailure(outputs, "Memory Limit Exceeded",
+                            "Killed after using up the " + MEMORY_LIMIT_BYTES / 1024L / 1024L + " MB memory limit",
+                            sourceFileName, maxMemoryKb, maxTimeMillis);
+                case OLE:
+                    outputs.add(result.getStandardOutput());
+                    return runtimeFailure(outputs, "Output Limit Exceeded",
+                            "Standard output is limited to " + OUTPUT_LIMIT_BYTES / 1024 + " KB per case",
+                            sourceFileName, maxMemoryKb, maxTimeMillis);
+                default:
+                    outputs.add(result.getStandardOutput());
+                    return runtimeFailure(outputs, "Runtime Error", runtimeDiagnostic(result),
+                            sourceFileName, maxMemoryKb, maxTimeMillis);
+            }
+        }
+        if (results.size() < caseCount) {
+            return systemFailure(outputs, "oj-runner stopped after " + results.size() + " of " + caseCount + " cases");
+        }
+        return SandboxExecutionResult.success(outputs, maxMemoryKb, maxTimeMillis);
+    }
+
+    private static String timeLimitDetail(RunnerCaseResult result, long timeLimit, long wallLimit) {
+        if (result.getCpuMillis() > timeLimit) {
+            return "CPU time exceeded " + timeLimit + " ms";
+        }
+        if (result.getWallMillis() >= wallLimit) {
+            return "Wall time exceeded " + wallLimit + " ms while using little CPU (waiting or sleeping)";
+        }
+        return "CPU time exceeded " + timeLimit + " ms";
+    }
+
+    private static String runtimeDiagnostic(RunnerCaseResult result) {
+        if (StrUtil.isNotBlank(result.getStandardError())) {
+            return result.getStandardError();
+        }
+        if (StrUtil.isNotBlank(result.getStandardOutput())) {
+            return result.getStandardOutput();
+        }
+        return DiagnosticSanitizer.exitCodeDiagnostic(result.shellExitCode(), result.getMemoryKb());
+    }
+
+    private Path resolveRunner() {
+        if (StrUtil.isBlank(runnerPath)) {
+            throw new RunnerUnavailableException("oj-runner path is not configured (codesandbox.runner-path)");
+        }
+        Path path = Paths.get(runnerPath);
+        if (!path.isAbsolute()) {
+            path = Paths.get(System.getProperty("user.dir")).resolve(path);
+        }
+        if (!Files.isRegularFile(path) || !Files.isExecutable(path)) {
+            throw new RunnerUnavailableException("oj-runner is missing or not executable: " + path);
+        }
+        try {
+            // 挂载在建容器时解析，提前解析掉 current 这类软链接
+            return path.toRealPath();
+        } catch (IOException e) {
+            throw new RunnerUnavailableException("oj-runner path cannot be resolved: " + path);
+        }
+    }
+
+    /**
+     * 将源代码写入本次请求的唯一工作目录。目录和文件对所有人可读：用户程序以 nobody 身份运行，
+     * 而服务的 umask（0027）默认不给其他人读权限。
      *
      * @param code           用户源代码
      * @param sourceFileName 语言要求的源文件名
@@ -187,7 +346,44 @@ public class DockerExecutionEngine {
         String workingRootPath = System.getProperty("user.dir") + File.separator + WORK_DIR_NAME;
         String workingDirectoryPath = workingRootPath + File.separator + java.util.UUID.randomUUID();
         String sourceFilePath = workingDirectoryPath + File.separator + sourceFileName;
-        return FileUtil.writeString(code, sourceFilePath, StandardCharsets.UTF_8);
+        File sourceFile = FileUtil.writeString(code == null ? "" : code, sourceFilePath, StandardCharsets.UTF_8);
+        makeReadable(sourceFile.getParentFile().toPath(), "rwxr-xr-x");
+        makeReadable(sourceFile.toPath(), "rw-r--r--");
+        return sourceFile;
+    }
+
+    /**
+     * 每个用例写成 .cases/&lt;i&gt;.in；有追加参数时再写 .cases/&lt;i&gt;.args（每个参数后跟一个 \0）。
+     */
+    private void writeCases(File workingDirectory, List<ExecuteCaseRequest> cases) throws IOException {
+        Path caseDirectory = workingDirectory.toPath().resolve(CASE_DIR_NAME);
+        Files.createDirectories(caseDirectory);
+        makeReadable(caseDirectory, "rwxr-xr-x");
+        for (int index = 0; index < cases.size(); index++) {
+            ExecuteCaseRequest executeCase = cases.get(index);
+            Path inputFile = caseDirectory.resolve(index + ".in");
+            String input = executeCase.getInput() == null ? "" : executeCase.getInput();
+            Files.write(inputFile, input.getBytes(StandardCharsets.UTF_8));
+            makeReadable(inputFile, "rw-r--r--");
+            List<String> args = executeCase.getArgs();
+            if (args != null && !args.isEmpty()) {
+                StringBuilder joined = new StringBuilder();
+                for (String arg : args) {
+                    joined.append(arg).append('\0');
+                }
+                Path argsFile = caseDirectory.resolve(index + ".args");
+                Files.write(argsFile, joined.toString().getBytes(StandardCharsets.UTF_8));
+                makeReadable(argsFile, "rw-r--r--");
+            }
+        }
+    }
+
+    private static void makeReadable(Path path, String permissions) {
+        try {
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(permissions));
+        } catch (UnsupportedOperationException | IOException e) {
+            log.debug("Unable to set permissions on {}", path, e);
+        }
     }
 
     /**
@@ -214,35 +410,42 @@ public class DockerExecutionEngine {
     /**
      * 创建带资源、网络和文件系统限制的执行容器。
      *
+     * <p>运行容器（传了 runner）去掉全部能力，只留 runner 降权和清理进程要用的 SETUID、SETGID、KILL。
+     *
      * @param dockerClient       Docker 客户端
      * @param workingDirectory   本次请求的工作目录
      * @param languageDefinition 语言执行定义
      * @param accessMode         工作目录挂载权限
      * @param cpuLimit           容器 CPU 上限（纳秒）；编译容器与运行容器使用不同配额
+     * @param runner             宿主机上的 oj-runner，编译容器传 null
      * @return 容器 ID
      */
     private String createContainer(DockerClient dockerClient, File workingDirectory,
                                    DockerLanguageDefinition languageDefinition, AccessMode accessMode,
-                                   long cpuLimit) {
+                                   long cpuLimit, Path runner) {
+        Map<String, String> tmpfs = new HashMap<>();
+        tmpfs.put("/tmp", "rw,nosuid,nodev,size=128m,mode=1777");
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withMemory(MEMORY_LIMIT_BYTES)
                 .withMemorySwap(MEMORY_LIMIT_BYTES)
                 .withNanoCPUs(cpuLimit)
                 .withPidsLimit(PID_LIMIT)
                 .withReadonlyRootfs(true)
-                .withTmpFs(Collections.singletonMap("/tmp", "rw,nosuid,nodev,size=128m"));
+                .withTmpFs(tmpfs);
 
+        List<Bind> binds = new ArrayList<>();
+        binds.add(new Bind(workingDirectory.getAbsolutePath(), new Volume(CONTAINER_WORK_DIR), accessMode));
         // 编译阶段挂载持久化缓存卷（如 Go 的 GOCACHE），使编译器产物跨提交复用；运行容器不挂载。
-        Bind workingDirectoryBind = new Bind(
-                workingDirectory.getAbsolutePath(), new Volume(CONTAINER_WORK_DIR), accessMode);
-        if (AccessMode.rw == accessMode && languageDefinition.getCompileCacheVolume() != null) {
-            hostConfig.withBinds(workingDirectoryBind,
-                    new Bind(languageDefinition.getCompileCacheVolumeName(),
-                            new Volume(languageDefinition.getCompileCacheVolumePath()), AccessMode.rw));
-        } else {
-            hostConfig.withBinds(workingDirectoryBind);
+        if (runner == null && languageDefinition.getCompileCacheVolume() != null) {
+            binds.add(new Bind(languageDefinition.getCompileCacheVolumeName(),
+                    new Volume(languageDefinition.getCompileCacheVolumePath()), AccessMode.rw));
         }
-
+        if (runner != null) {
+            binds.add(new Bind(runner.toString(), new Volume(CONTAINER_RUNNER_PATH), AccessMode.ro));
+            hostConfig.withCapDrop(Capability.ALL)
+                    .withCapAdd(Capability.SETUID, Capability.SETGID, Capability.KILL);
+        }
+        hostConfig.withBinds(binds);
 
         CreateContainerResponse response = dockerClient.createContainerCmd(languageDefinition.getImage())
                 .withHostConfig(hostConfig)
@@ -258,196 +461,74 @@ public class DockerExecutionEngine {
     }
 
     /**
-     * 在容器中执行单条命令，同时采集输出、耗时和内存峰值。
+     * 在容器中执行一条命令，收集输出和墙钟耗时。
      *
      * @param dockerClient  Docker 客户端
      * @param containerId   容器 ID
      * @param command       执行命令
-     * @param timeoutMillis 当前阶段允许的最长时间
+     * @param user          执行身份，null 表示镜像默认用户
+     * @param timeoutMillis 最长等待时间
+     * @param outputLimit   标准输出、标准错误各自最多保留的字节数
      * @return 命令执行结果
      * @throws InterruptedException 等待命令时线程被中断
      * @throws IOException          关闭输出回调或转换输出失败
      */
     private DockerCommandResult executeCommand(DockerClient dockerClient, String containerId, String[] command,
-                                               long timeoutMillis) throws InterruptedException, IOException {
-        ExecCreateCmdResponse exec = dockerClient.execCreateCmd(containerId)
+                                               String user, long timeoutMillis, int outputLimit)
+            throws InterruptedException, IOException {
+        ExecCreateCmd createCmd = dockerClient.execCreateCmd(containerId)
                 .withCmd(command)
                 .withAttachStdout(true)
-                .withAttachStderr(true)
-                .exec();
+                .withAttachStderr(true);
+        if (user != null) {
+            createCmd.withUser(user);
+        }
+        ExecCreateCmdResponse exec = createCmd.exec();
 
-        LimitedByteArrayOutputStream stdout = new LimitedByteArrayOutputStream(OUTPUT_LIMIT_BYTES);
-        LimitedByteArrayOutputStream stderr = new LimitedByteArrayOutputStream(OUTPUT_LIMIT_BYTES);
+        LimitedByteArrayOutputStream stdout = new LimitedByteArrayOutputStream(outputLimit);
+        LimitedByteArrayOutputStream stderr = new LimitedByteArrayOutputStream(outputLimit);
         ExecStartResultCallback callback = new ExecStartResultCallback(stdout, stderr);
-        // 命令开始前订阅容器统计流，避免漏掉短进程的内存峰值。
-        StatsCollector statsCollector = startStatsCollection(dockerClient, containerId);
-        statsCollector.awaitFirstSample();
         long startedAt = System.nanoTime();
         boolean completed;
-        long timeMillis;
-        long cgroupPeakMemoryBytes = 0L;
-
         try {
             completed = dockerClient.execStartCmd(exec.getId())
                     .exec(callback)
                     .awaitCompletion(timeoutMillis, TimeUnit.MILLISECONDS);
-            timeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
-            cgroupPeakMemoryBytes = readCgroupPeakMemoryBytes(dockerClient, containerId);
         } finally {
-            try {
-                callback.close();
-            } finally {
-                statsCollector.close();
-            }
+            callback.close();
         }
-
-        long memoryKb = Math.max(statsCollector.getMaxMemoryBytes(), cgroupPeakMemoryBytes) / 1024L;
+        long timeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+        boolean truncated = stdout.isTruncated() || stderr.isTruncated();
         if (!completed) {
-            return new DockerCommandResult(null, toUtf8(stdout), toUtf8(stderr), timeMillis,
-                    memoryKb, true, stdout.isTruncated() || stderr.isTruncated());
+            return new DockerCommandResult(null, toUtf8(stdout), toUtf8(stderr), timeMillis, true, truncated);
         }
-
         Long exitCode = dockerClient.inspectExecCmd(exec.getId()).exec().getExitCodeLong();
-        return new DockerCommandResult(exitCode, toUtf8(stdout), toUtf8(stderr), timeMillis,
-                memoryKb, false, stdout.isTruncated() || stderr.isTruncated());
+        return new DockerCommandResult(exitCode, toUtf8(stdout), toUtf8(stderr), timeMillis, false, truncated);
     }
 
-    /**
-     * 读取当前容器 cgroup 生命周期内的内存峰值。
-     *
-     * @param dockerClient Docker 客户端
-     * @param containerId  容器 ID
-     * @return 内存峰值，单位字节；无法读取时返回 0
-     */
-    private long readCgroupPeakMemoryBytes(DockerClient dockerClient, String containerId) {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        ExecStartResultCallback callback = new ExecStartResultCallback(output, new ByteArrayOutputStream());
-        try {
-            ExecCreateCmdResponse exec = dockerClient.execCreateCmd(containerId)
-                    .withCmd("/bin/sh", "-c", READ_CGROUP_MEMORY_PEAK_COMMAND)
-                    .withAttachStdout(true)
-                    .withAttachStderr(true)
-                    .exec();
-            boolean completed = dockerClient.execStartCmd(exec.getId())
-                    .exec(callback)
-                    .awaitCompletion(CGROUP_READ_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
-            if (!completed) {
-                return 0L;
-            }
-            String peakBytes = output.toString(StandardCharsets.UTF_8.name()).trim();
-            return StrUtil.isBlank(peakBytes) ? 0L : Long.parseLong(peakBytes);
-        } catch (Exception e) {
-            log.debug("Unable to read cgroup peak memory for container={}", containerId, e);
-            return 0L;
-        } finally {
-            try {
-                callback.close();
-            } catch (IOException e) {
-                log.debug("Failed to close cgroup memory callback", e);
-            }
-        }
-    }
-
-    /**
-     * 订阅容器统计流并持续记录最大内存占用。
-     *
-     * @param dockerClient Docker 客户端
-     * @param containerId  容器 ID
-     * @return 资源统计收集器
-     */
-    private StatsCollector startStatsCollection(DockerClient dockerClient, String containerId) {
-        StatsCmd statsCmd = dockerClient.statsCmd(containerId);
-        AtomicLong maxMemoryBytes = new AtomicLong(0L);
-        CountDownLatch firstSample = new CountDownLatch(1);
-        ResultCallback<Statistics> callback = new ResultCallback<Statistics>() {
-            @Override
-            public void onStart(Closeable closeable) {
-            }
-
-            @Override
-            public void onNext(Statistics statistics) {
-                MemoryStatsConfig memoryStats = statistics.getMemoryStats();
-                if (memoryStats != null) {
-                    if (memoryStats.getMaxUsage() != null) {
-                        maxMemoryBytes.accumulateAndGet(memoryStats.getMaxUsage(), Math::max);
-                    }
-                    if (memoryStats.getUsage() != null) {
-                        maxMemoryBytes.accumulateAndGet(memoryStats.getUsage(), Math::max);
-                    }
-                }
-                firstSample.countDown();
-            }
-
-            @Override
-            public void onError(Throwable throwable) {
-                firstSample.countDown();
-                log.debug("Docker memory statistics stream ended with an error", throwable);
-            }
-
-            @Override
-            public void onComplete() {
-            }
-
-            @Override
-            public void close() {
-            }
-        };
-        statsCmd.exec(callback);
-        return new StatsCollector(statsCmd, callback, maxMemoryBytes, firstSample);
-    }
-
-    /**
-     * 创建经过诊断清洗的编译失败结果。
-     *
-     * @param outputs            已产生的输出
-     * @param diagnostic         原始诊断
-     * @param languageDefinition 语言执行定义
-     * @param memoryKb           内存峰值，单位 KB
-     * @param timeMillis         耗时，单位 ms
-     * @return 编译失败结果
-     */
-    private SandboxExecutionResult compileFailure(List<String> outputs, String diagnostic,
-                                                  DockerLanguageDefinition languageDefinition,
-                                                  long memoryKb, long timeMillis) {
+    private SandboxExecutionResult compileFailure(String diagnostic, DockerLanguageDefinition languageDefinition,
+                                                  long timeMillis) {
         return SandboxExecutionResult.failure(
                 SandboxFailureType.COMPILE_ERROR,
-                outputs,
+                new ArrayList<>(),
                 DiagnosticSanitizer.format("Compile Error", diagnostic, languageDefinition.getSourceFileName()),
-                memoryKb,
+                0L,
                 timeMillis
         );
     }
 
-    /**
-     * 创建经过诊断清洗的运行失败结果。
-     *
-     * @param outputs            已产生的输出
-     * @param diagnostic         原始诊断
-     * @param languageDefinition 语言执行定义
-     * @param memoryKb           内存峰值，单位 KB
-     * @param timeMillis         耗时，单位 ms
-     * @return 运行失败结果
-     */
-    private SandboxExecutionResult runtimeFailure(List<String> outputs, String diagnostic,
-                                                  DockerLanguageDefinition languageDefinition,
-                                                  long memoryKb, long timeMillis) {
+    private static SandboxExecutionResult runtimeFailure(List<String> outputs, String errorType, String diagnostic,
+                                                         String sourceFileName, long memoryKb, long timeMillis) {
         return SandboxExecutionResult.failure(
                 SandboxFailureType.RUNTIME_ERROR,
                 outputs,
-                DiagnosticSanitizer.format("Runtime Error", diagnostic, languageDefinition.getSourceFileName()),
+                DiagnosticSanitizer.format(errorType, diagnostic, sourceFileName),
                 memoryKb,
                 timeMillis
         );
     }
 
-    /**
-     * 创建不暴露内部异常细节的沙箱系统错误结果。
-     *
-     * @param outputs    已产生的输出
-     * @param diagnostic 可返回给调用方的稳定错误说明
-     * @return 系统错误结果
-     */
-    private SandboxExecutionResult systemFailure(List<String> outputs, String diagnostic) {
+    private static SandboxExecutionResult systemFailure(List<String> outputs, String diagnostic) {
         return SandboxExecutionResult.failure(
                 SandboxFailureType.SYSTEM_ERROR,
                 outputs,
@@ -457,64 +538,20 @@ public class DockerExecutionEngine {
         );
     }
 
-    /**
-     * 生成运行超时的诊断文案，提示用户区分死循环与栈溢出等边界情况。
-     *
-     * @return 超时诊断文本
-     */
-    private String runTimeoutMessage() {
-        return "Execution timed out after " + RUN_TIMEOUT_MILLIS
-                + " ms (possible infinite loop or recursion)";
-    }
-
-    /**
-     * 优先选择标准错误，其次选择标准输出作为失败诊断；
-     * 两者均为空时根据退出码生成可读诊断。
-     *
-     * @param result Docker 命令结果
-     * @return 可用于错误响应的原始诊断
-     */
-    private String diagnosticOf(DockerCommandResult result) {
+    private String compileDiagnostic(DockerCommandResult result) {
         if (StrUtil.isNotBlank(result.getStandardError())) {
             return result.getStandardError();
         }
         if (StrUtil.isNotBlank(result.getStandardOutput())) {
             return result.getStandardOutput();
         }
-        return DiagnosticSanitizer.exitCodeDiagnostic(result.getExitCode(), result.getMemoryKb());
+        return "Compiler exited with code " + result.getExitCode();
     }
 
-    /**
-     * 按 UTF-8 读取受限输出流。
-     *
-     * @param outputStream 输出流
-     * @return UTF-8 字符串
-     * @throws IOException 字符集转换失败
-     */
-    private String toUtf8(LimitedByteArrayOutputStream outputStream) throws IOException {
+    private String toUtf8(ByteArrayOutputStream outputStream) throws IOException {
         return outputStream.toString(StandardCharsets.UTF_8.name());
     }
 
-    /**
-     * 强制停止当前用例的运行容器及其全部进程。
-     *
-     * @param dockerClient Docker 客户端
-     * @param containerId  容器 ID
-     */
-    private void killContainer(DockerClient dockerClient, String containerId) {
-        try {
-            dockerClient.killContainerCmd(containerId).exec();
-        } catch (Exception e) {
-            log.warn("Failed to kill Docker container: {}", containerId, e);
-        }
-    }
-
-    /**
-     * 强制删除本次请求创建的容器。
-     *
-     * @param dockerClient Docker 客户端
-     * @param containerId  容器 ID
-     */
     private void removeContainer(DockerClient dockerClient, String containerId) {
         if (dockerClient == null || containerId == null) {
             return;
@@ -526,11 +563,6 @@ public class DockerExecutionEngine {
         }
     }
 
-    /**
-     * 关闭 Docker 客户端连接。
-     *
-     * @param dockerClient Docker 客户端
-     */
     private void closeDockerClient(DockerClient dockerClient) {
         if (dockerClient == null) {
             return;
@@ -542,11 +574,6 @@ public class DockerExecutionEngine {
         }
     }
 
-    /**
-     * 删除本次请求产生的源文件和编译产物。
-     *
-     * @param sourceFile 本次请求的源文件
-     */
     private void deleteWorkingDirectory(File sourceFile) {
         if (sourceFile == null || sourceFile.getParentFile() == null) {
             return;
@@ -561,52 +588,12 @@ public class DockerExecutionEngine {
     }
 
     /**
-     * 管理 Docker 统计订阅，并提供内存峰值。
+     * 宿主机上找不到可执行的 oj-runner（没构建、路径配错）
      */
-    @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-    private static final class StatsCollector implements Closeable {
+    static final class RunnerUnavailableException extends RuntimeException {
 
-        private final StatsCmd statsCmd;
-
-        private final ResultCallback<Statistics> callback;
-
-        private final AtomicLong maxMemoryBytes;
-
-        private final CountDownLatch firstSample;
-
-        /**
-         * 短暂等待首个统计样本，降低短命令采集不到内存的概率。
-         *
-         * @throws InterruptedException 等待被中断
-         */
-        private void awaitFirstSample() throws InterruptedException {
-            firstSample.await(1, TimeUnit.SECONDS);
-        }
-
-        /**
-         * 获取采集到的最大内存占用。
-         *
-         * @return 内存峰值，单位字节
-         */
-        private long getMaxMemoryBytes() {
-            return maxMemoryBytes.get();
-        }
-
-        /**
-         * 关闭统计回调和 Docker 统计命令。
-         */
-        @Override
-        public void close() {
-            try {
-                callback.close();
-            } catch (IOException e) {
-                log.debug("Failed to close Docker stats callback", e);
-            }
-            try {
-                statsCmd.close();
-            } catch (Exception e) {
-                log.debug("Failed to close Docker stats command", e);
-            }
+        RunnerUnavailableException(String message) {
+            super(message);
         }
     }
 }
