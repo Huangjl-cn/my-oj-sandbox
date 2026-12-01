@@ -15,18 +15,20 @@
   - `auth/`：ECDSA 请求签名验签过滤器 `SandboxAuthFilter`；
   - `model/`：请求、响应和枚举；
   - `sandbox/dispatch`：分发器和语言注册表；`sandbox/docker`：执行引擎；`sandbox/language`：各语言实现；`sandbox/result`：结果模型、诊断清洗、响应工厂；
-  - 根包的 `CodeSandbox` 是沙箱契约。
+  - 根包的 `CodeSandbox` 是沙箱契约；`sandbox/runner` 解析 oj-runner 的输出。
+- `runner/`：`oj-runner.c`（在运行容器里依次跑用例、计时、计内存、判超限，设计见 `docs/oj-runner.md`）和 `build.sh`（静态编译到 `runner/build/oj-runner`，已 gitignore）。
 - `deploy/`：打包、镜像准备和安装脚本，`deploy/docker/` 是 Java、C++ 镜像的 Dockerfile。
-- `docs/`：现行手册；`docs/design/` 是设计记录，写完后不再随代码更新。
+- `docs/`：只写现在的做法。改了代码就同步改文档，过时的直接删掉，以前的方案和数据看 git 历史，不在文档里留旧版本。
 - `tmpCode/`：运行时临时目录，已 gitignore，不要往里放文件。
 
 ## 常用命令
 
 ```bash
 bash deploy/prepare-sandbox-images.sh   # 准备五种语言镜像（首次），已存在的跳过
+bash runner/build.sh                    # 构建 oj-runner（运行用例必需）：有能静态链接的 gcc 就直接编，否则用 gcc 镜像
 mvn spring-boot:run                     # 本地运行：pom 自动激活 dev profile，127.0.0.1:8100
 mvn test                                # 单元测试，不需要 Docker
-RUN_DOCKER_TESTS=true mvn test -Dtest=DockerSandboxIntegrationTest   # Docker 集成测试，需要 Docker 和五个镜像
+RUN_DOCKER_TESTS=true mvn test -Dtest=DockerSandboxIntegrationTest   # Docker 集成测试，需要 Docker、五个镜像和 oj-runner
 mvn clean package                       # 构建 jar
 bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbox/（Linux x86_64）
 ```
@@ -40,7 +42,8 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - `application-dev.yml`：内置**开发专用**公钥（key-id `sandbox-key-dev-2026`，对应私钥已公开，与 my-oj-backend 的 dev 私钥配对），默认只监听 127.0.0.1（`SERVER_ADDRESS` 可覆盖）。
 - `application-prod.yml`：生产公钥（key-id `sandbox-key-prod-2026`）。公钥不是秘密，可以入库；轮换需要重新打包部署。
 - 服务器上由 systemd 环境文件设置 `SPRING_PROFILES_ACTIVE=prod`（见 `deploy/install-oj-sandbox.sh`）。
-- 资源限制（内存、CPU、PID、编译和运行超时、输出大小）是 `DockerExecutionEngine` 中的常量，全语言统一。后端的调用超时必须大于“编译超时 + 用例数 × 运行超时”。
+- 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。后端的调用超时必须大于“编译超时 + 用例数 × 墙钟上限”。
+- `codesandbox.runner-path`（环境变量 `CODESANDBOX_RUNNER_PATH`）：宿主机上 oj-runner 的路径。留空时先找 jar 所在目录的 `runner/oj-runner`（部署包的布局），再找工作目录下的 `runner/build/oj-runner`。
 - 镜像名称和版本写在多处，修改时按 `docs/json-dependency-images.md` 的“更新规则”同步。
 
 ## 测试
@@ -48,7 +51,8 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - JUnit 5（`spring-boot-starter-test`）。测试类命名 `*Test`，方法名描述被测行为，例如 `passesDiagnosticTimeAndMemoryThrough`。
 - 加载 Spring 上下文的测试加 `@ActiveProfiles("dev")`。
 - 依赖 Docker 的测试必须用 `@EnabledIfEnvironmentVariable(named = "RUN_DOCKER_TESTS", matches = "true")` 控制，保证 `mvn test` 在没有 Docker 的机器上通过。
-- 改动进程执行、挂载、网络、资源限制或鉴权时，补充回归测试。
+- 改动进程执行、挂载、网络、资源限制或鉴权时，补充回归测试；runner 的行为（输入、计时、计内存、超限、清理、降权）只能靠 Docker 集成测试验证。
+- CI（`.github/workflows/ci.yml`）有两个任务：`check` 跑编译和单元测试；`docker` 构建 oj-runner、准备五种语言镜像，跑 Docker 集成测试，并在日志里打印各语言空程序的 CPU 时间和内存（`[baseline]`），作为后端语言补偿的依据。
 - `SandboxAuthFilterTest` 使用固定的开发密钥对，用来同时验证两个仓库的开发配置配对，不要换成临时生成的密钥。
 
 ## 编码约定

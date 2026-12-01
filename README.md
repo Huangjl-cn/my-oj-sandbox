@@ -9,9 +9,9 @@
 ## 功能特性
 
 - **多语言支持**：Java、C++、Go、Python、JavaScript，每种语言声明自己的镜像和编译、运行命令；资源限制全局统一
-- **Docker 容器隔离**：编译和运行都在容器内进行，禁用网络、根文件系统只读、运行阶段代码目录只读挂载，并限制内存、CPU 和进程数
-- **结构化用例执行**：请求携带 `cases[].args[]`，一次编译、逐个用例运行，每个参数原样传给程序（不经过 shell）
-- **统一结果模型**：返回每个用例的标准输出、执行状态、最大耗时和最大内存，失败时附带诊断信息
+- **Docker 容器隔离**：编译和运行都在容器内进行，禁用网络、根文件系统只读、运行阶段代码目录只读挂载，并限制内存、CPU 和进程数；运行容器去掉全部能力，只留 runner 要用的三项
+- **oj-runner 执行和计量**：一个运行容器、一次 `docker exec` 跑完所有用例。每个用例的输入作为标准输入交给程序，程序以 nobody 身份运行；时间按 CPU 时间、内存按常驻内存峰值，超时、内存超限、输出超限各自判定；用例之间清掉残留进程和 `/tmp`（见 [oj-runner](./docs/oj-runner.md)）
+- **统一结果模型**：返回每个用例的标准输出、执行状态、最大 CPU 时间和最大内存，失败时第一行是结论（如 `Time Limit Exceeded`），后面附带诊断信息
 - **ECDSA 请求签名鉴权**：请求头携带 key-id、时间戳、nonce、签名，防伪造、防重放（±300s 时间窗 + nonce 去重）；沙箱只持有公钥
 - **错误诊断清洗**：`DiagnosticSanitizer` 把编译器和运行时的原始输出清洗为精简诊断，零输出时自动兜底
 - **可扩展的调度架构**：`CodeSandboxRegistry` + 分发器按语言路由，新增语言只需增加一个 `@Component` 类
@@ -24,7 +24,7 @@ flowchart LR
     B --> C["DockerCodeSandboxDispatcher<br/>按语言路由"]
     C --> D["DockerExecutionEngine<br/>容器生命周期管理"]
     D --> E["编译阶段<br/>javac / g++ / go build / py_compile / node --check"]
-    E --> F["运行阶段<br/>逐用例执行，限资源、无网络"]
+    E --> F["运行阶段<br/>oj-runner 依次跑完所有用例<br/>标准输入、CPU 时间、内存峰值"]
     F --> G["SandboxResponseFactory<br/>聚合最大耗时 / 内存"]
     G --> H["响应返回<br/>输出 / 状态 / 耗时内存 / 诊断"]
 ```
@@ -81,7 +81,7 @@ mvn spring-boot:run
 
 ```bash
 DEV_PRIVATE_KEY='MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCA3g4tm7fJYlnSAbBjD7pU8exOMaXToOSfNkCuMzfmfDQ=='
-BODY='{"code":"import sys\nprint(int(sys.argv[1]) + int(sys.argv[2]))","language":"python","cases":[{"args":["1","2"]}]}'
+BODY='{"code":"print(int(input()) + int(input()))","language":"python","timeLimit":1000,"cases":[{"input":"1\n2\n"}]}'
 
 TS=$(date +%s%3N)                                                    # 毫秒时间戳
 NONCE=$(openssl rand -base64 16 | tr '+/' '-_' | tr -d '=')           # 每个请求不同
@@ -158,7 +158,7 @@ deploy/
 - [服务端部署手册](./docs/server-deployment.md)
 - [沙箱 Docker 镜像准备](./docs/json-dependency-images.md)（固定版本、digest、更新时要同步修改的位置）
 - [错误诊断清洗逻辑](./docs/diagnostic-sanitizer-logic.md)
-- 设计记录（写完后不再随代码更新）：[资源统计与用例隔离](./docs/design/resource-isolation.md)、[语言性能分析](./docs/design/language-performance-analysis.md)
+- [oj-runner：用例的执行和计量](./docs/oj-runner.md)
 - [开发约定](./AGENTS.md)
 
 ## License

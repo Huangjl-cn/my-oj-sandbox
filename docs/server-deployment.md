@@ -18,6 +18,8 @@ my-oj/
 │   ├── docker/
 │   │   ├── java-gson/Dockerfile
 │   │   └── cpp-nlohmann-json/Dockerfile
+│   ├── runner/
+│   │   └── oj-runner
 │   └── runtime/
 │       └── java8/
 └── docker-compose.yml
@@ -95,11 +97,11 @@ curl http://127.0.0.1:8100/health
 
 安装脚本依次：
 
-1. 使用 `SHA256SUMS` 校验 JAR、Java 8 和安装脚本，并确认包内 Java 是固定的 Temurin 版本。
+1. 使用 `SHA256SUMS` 校验 JAR、Java 8、oj-runner 和安装脚本，并确认包内 Java 是固定的 Temurin 版本。
 2. 启用 Docker 服务。
 3. 创建专用的 `oj-sandbox` 系统账号并加入 Docker 组，创建工作目录、日志目录和配置目录。
-4. 将当前包复制为 `/opt/oj-code-sandbox/releases` 下的不可变版本，原子切换 `/opt/oj-code-sandbox/current` 软链接。
-5. 写入服务专用的环境文件（`JAVA_HOME`、`PATH`、Docker 地址、Spring profile 等）和 systemd unit。
+4. 将当前包（JAR、Java 8、`runner/oj-runner`）复制为 `/opt/oj-code-sandbox/releases` 下的不可变版本，原子切换 `/opt/oj-code-sandbox/current` 软链接。oj-runner 属主 root、所有人可执行：它只读挂进运行容器，在容器里以 root 身份运行。
+5. 写入服务专用的环境文件（`JAVA_HOME`、`PATH`、Docker 地址、Spring profile、`CODESANDBOX_RUNNER_PATH` 等）和 systemd unit。
 6. 确认服务账号能读写 Docker socket，检查五种语言所需的镜像并提示缺失项。
 7. 停止旧服务、启动新服务，等待 `/health` 通过。
 
