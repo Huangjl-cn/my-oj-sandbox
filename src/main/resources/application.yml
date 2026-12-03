@@ -13,3 +13,6 @@ codesandbox:
   # 宿主机上 oj-runner 的路径，只读挂进运行容器。留空时先找 jar 所在目录的 runner/oj-runner（部署包的布局），
   # 再找工作目录下的 runner/build/oj-runner（本地 runner/build.sh 的产物）
   runner-path: ${CODESANDBOX_RUNNER_PATH:}
+  # 启动时删掉带本服务标签的容器（上次在处理请求中途被杀掉时留下的）。生产开启（application-prod.yml），
+  # 本机开发和测试不开，免得删掉同一台机器上另一个沙箱正在用的容器
+  remove-leftover-containers: false

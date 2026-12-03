@@ -281,10 +281,10 @@ warn_about_missing_images() {
     local image
     local missing_images=()
     local required_images=(
-        "oj-code-sandbox/eclipse-temurin-gson:25-jdk-alpine-2.14.0"
-        "oj-code-sandbox/gcc-nlohmann-json:15-3.12.0"
+        "oj-code-sandbox/java:temurin25-r1"
+        "oj-code-sandbox/cpp:gcc15-r1"
         "golang:1.25-alpine"
-        "python:3.14-alpine"
+        "oj-code-sandbox/python:3.14-r1"
         "node:24-alpine"
     )
 

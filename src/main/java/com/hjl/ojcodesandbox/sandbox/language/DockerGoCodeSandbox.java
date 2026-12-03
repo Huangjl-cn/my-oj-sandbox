@@ -6,9 +6,18 @@ import org.springframework.stereotype.Component;
 
 /**
  * 使用 Go 1.25 编译并执行 Go 代码。
+ *
+ * <p>编译缓存放在 named volume oj-gocache 里，标准库的构建产物跨提交复用；部署时由 prepare-sandbox-images.sh 预热。
  */
 @Component
 public class DockerGoCodeSandbox extends AbstractDockerCodeSandbox {
+
+    public static final String IMAGE = "golang:1.25-alpine";
+
+    /**
+     * 编译命令：-s -w 去掉符号表和调试信息，链接快一些；出错时的堆栈仍然带函数名和行号
+     */
+    static final String[] COMPILE_COMMAND = {"go", "build", "-ldflags=-s -w", "-o", "main", "main.go"};
 
     /**
      * 创建 Go Docker 沙箱。
@@ -16,16 +25,22 @@ public class DockerGoCodeSandbox extends AbstractDockerCodeSandbox {
      * @param executionEngine Docker 执行引擎
      */
     public DockerGoCodeSandbox(DockerExecutionEngine executionEngine) {
-        super(executionEngine, new DockerLanguageDefinition(
+        super(executionEngine, definition());
+    }
+
+    /**
+     * Go 的镜像和编译运行命令
+     */
+    public static DockerLanguageDefinition definition() {
+        return new DockerLanguageDefinition(
                 QuestionSubmitLanguageEnum.GOLANG,
-                "golang:1.25-alpine",
+                IMAGE,
                 "main.go",
-                new String[]{"go", "build", "-o", "main", "main.go"},
+                COMPILE_COMMAND,
                 new String[]{"./main"},
-                // GOCACHE 指向持久化 named volume，标准库构建产物跨提交复用。
                 "oj-gocache:/tmp/go-build",
                 "GOCACHE=/tmp/go-build",
                 "HOME=/tmp"
-        ));
+        );
     }
 }

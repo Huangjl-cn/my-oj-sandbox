@@ -1,8 +1,8 @@
 package com.hjl.ojcodesandbox.sandbox.docker;
 
 import com.hjl.ojcodesandbox.model.ExecuteCodeRequest;
-import com.hjl.ojcodesandbox.model.QuestionSubmitLanguageEnum;
 import com.hjl.ojcodesandbox.sandbox.language.DockerLanguageDefinition;
+import com.hjl.ojcodesandbox.sandbox.language.DockerPythonCodeSandbox;
 import com.hjl.ojcodesandbox.sandbox.result.SandboxExecutionResult;
 import com.hjl.ojcodesandbox.sandbox.result.SandboxFailureType;
 import org.junit.jupiter.api.Test;
@@ -21,14 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DockerExecutionEngineTest {
 
-    private static final DockerLanguageDefinition PYTHON = new DockerLanguageDefinition(
-            QuestionSubmitLanguageEnum.PYTHON,
-            "python:3.14-alpine",
-            "main.py",
-            new String[]{"python", "-m", "py_compile", "main.py"},
-            new String[]{"python", "main.py"},
-            null
-    );
+    private static final DockerLanguageDefinition PYTHON = DockerPythonCodeSandbox.definition();
 
     private static String line(int index, String status, int exitCode, int signal, long cpuMs, long wallMs,
                                long memoryKb, String stdout, String stderr) {

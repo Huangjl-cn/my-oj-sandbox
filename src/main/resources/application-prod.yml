@@ -6,3 +6,5 @@ codesandbox:
     key-id: sandbox-key-prod-2026
     public-key: MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4xYoXeQZJOKaYYD15OfMCEc8ZBSrGlSBzqjrZJ8jbjdpsmAZU2oOwaMOSDpUMEw37tla1Rv1I6+/bFiUcyg8iQ==
     clock-skew: 300
+  # 启动时删掉上次异常退出时没删掉的编译、运行容器（按标签认，只删本服务建的）
+  remove-leftover-containers: true

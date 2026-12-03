@@ -17,7 +17,7 @@
   - `sandbox/dispatch`：分发器和语言注册表；`sandbox/docker`：执行引擎；`sandbox/language`：各语言实现；`sandbox/result`：结果模型、诊断清洗、响应工厂；
   - 根包的 `CodeSandbox` 是沙箱契约；`sandbox/runner` 解析 oj-runner 的输出。
 - `runner/`：`oj-runner.c`（在运行容器里依次跑用例、计时、计内存、判超限，设计见 `docs/oj-runner.md`）和 `build.sh`（静态编译到 `runner/build/oj-runner`，已 gitignore）。
-- `deploy/`：打包、镜像准备和安装脚本，`deploy/docker/` 是 Java、C++ 镜像的 Dockerfile。
+- `deploy/`：打包、镜像准备和安装脚本；`deploy/docker/` 是镜像的构建目录（C++ 判题读写库、Java AOT 训练程序、Python 镜像的 Dockerfile，Go 编译缓存的预热程序），说明见 `docs/sandbox-images.md`。
 - `docs/`：只写现在的做法。改了代码就同步改文档，过时的直接删掉，以前的方案和数据看 git 历史，不在文档里留旧版本。
 - `tmpCode/`：运行时临时目录，已 gitignore，不要往里放文件。
 
@@ -42,9 +42,11 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - `application-dev.yml`：内置**开发专用**公钥（key-id `sandbox-key-dev-2026`，对应私钥已公开，与 my-oj-backend 的 dev 私钥配对），默认只监听 127.0.0.1（`SERVER_ADDRESS` 可覆盖）。
 - `application-prod.yml`：生产公钥（key-id `sandbox-key-prod-2026`）。公钥不是秘密，可以入库；轮换需要重新打包部署。
 - 服务器上由 systemd 环境文件设置 `SPRING_PROFILES_ACTIVE=prod`（见 `deploy/install-oj-sandbox.sh`）。
-- 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。后端的调用超时必须大于“编译超时 + 用例数 × 墙钟上限”。
+- 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。
+- 同一时间最多编译 2 份代码（`CompileSlots`，直接 include nlohmann/json 的 C++ 代码占满 2 份），等名额最多 30 秒，等不到返回系统错误。后端的调用超时必须大于“等名额上限 + 编译超时 + 用例数 × (墙钟上限 + 1 秒)”。
+- 生产 profile 启动时删掉带 `oj-code-sandbox` 标签的容器（上次异常退出时留下的，`codesandbox.remove-leftover-containers`）；本机开发和测试不开。
 - `codesandbox.runner-path`（环境变量 `CODESANDBOX_RUNNER_PATH`）：宿主机上 oj-runner 的路径。留空时先找 jar 所在目录的 `runner/oj-runner`（部署包的布局），再找工作目录下的 `runner/build/oj-runner`。
-- 镜像名称和版本写在多处，修改时按 `docs/json-dependency-images.md` 的“更新规则”同步。
+- 镜像名称和版本写在多处，修改时按 `docs/sandbox-images.md` 的“更新规则”同步；`deploy/docker/<目录>/` 下的内容变了就把镜像标签的 `r` 号加一。
 
 ## 测试
 

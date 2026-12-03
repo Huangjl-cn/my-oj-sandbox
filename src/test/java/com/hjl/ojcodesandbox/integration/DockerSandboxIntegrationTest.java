@@ -2,9 +2,15 @@ package com.hjl.ojcodesandbox.integration;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.core.DockerClientBuilder;
 import com.hjl.ojcodesandbox.model.*;
 import com.hjl.ojcodesandbox.sandbox.docker.DockerExecutionEngine;
+import com.hjl.ojcodesandbox.sandbox.language.DockerCppCodeSandbox;
+import com.hjl.ojcodesandbox.sandbox.language.DockerJavaCodeSandbox;
 import com.hjl.ojcodesandbox.sandbox.language.DockerLanguageDefinition;
+import com.hjl.ojcodesandbox.sandbox.language.DockerPythonCodeSandbox;
 import com.hjl.ojcodesandbox.sandbox.result.SandboxExecutionResult;
 import com.hjl.ojcodesandbox.sandbox.result.SandboxFailureType;
 import org.junit.jupiter.api.Test;
@@ -19,8 +25,14 @@ import org.springframework.http.*;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -273,6 +285,221 @@ class DockerSandboxIntegrationTest {
     }
 
     /**
+     * 验证 C++ 镜像里的判题读写库：各种类型读进来再原样写出去，输出和 nlohmann/json 的格式一字不差。
+     * 代码里没有 include 任何标准库头文件，靠编译命令强制带上的 bits/stdc++.h。
+     */
+    @Test
+    void cppIoLibraryRoundTripsEveryShape() {
+        String code = "#include <oj/io.hpp>\n"
+                + "#include <oj/list.hpp>\n"
+                + "#include <oj/tree.hpp>\n"
+                + "template <class T> void echo() {\n"
+                + "    oj::write(oj::read<T>());\n"
+                + "    std::cout << '\\n';\n"
+                + "}\n"
+                + "int main() {\n"
+                + "    echo<int>();\n"
+                + "    echo<long long>();\n"
+                + "    echo<double>();\n"
+                + "    echo<bool>();\n"
+                + "    echo<std::string>();\n"
+                + "    echo<char>();\n"
+                + "    echo<std::vector<int>>();\n"
+                + "    echo<std::vector<std::vector<int>>>();\n"
+                + "    echo<std::vector<std::string>>();\n"
+                + "    echo<std::vector<long long>>();\n"
+                + "    echo<std::vector<double>>();\n"
+                + "    echo<std::vector<bool>>();\n"
+                + "    echo<std::vector<std::vector<char>>>();\n"
+                + "    echo<std::vector<std::vector<std::vector<int>>>>();\n"
+                + "    echo<std::vector<std::optional<int>>>();\n"
+                + "    echo<std::map<std::string, std::vector<int>>>();\n"
+                + "    echo<ListNode*>();\n"
+                + "    echo<TreeNode*>();\n"
+                + "}\n";
+        String input = String.join("\n",
+                "-2147483648",
+                "9007199254740993",
+                "0.1",
+                "true",
+                "\"中文 \\\"引号\\\" \\\\ tab\\t\"",
+                "\"x\"",
+                "[1,2,3]",
+                "[[1,2],[3,4]]",
+                "[\"a\",\"b c\"]",
+                "[9223372036854775807,-9223372036854775808]",
+                "[1.5,-0.25,3.0,1e-07]",
+                "[true,false,true]",
+                "[[\"A\",\"B\"],[\"C\",\"D\"]]",
+                "[[[1],[2,3]],[]]",
+                "[1,null,3]",
+                "{\"a\":[1,2],\"b\":[]}",
+                "[1,2,3]",
+                "[1,null,2,3]") + "\n";
+
+        ExecuteCodeResponse response = execute("cpp", code, Collections.singletonList(inputCase(input)));
+
+        assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), response.getStatus(),
+                response.getJudgeInfo() == null ? "missing judgeInfo" : response.getJudgeInfo().getMessage());
+        assertEquals(Collections.singletonList(input), response.getOutputList());
+    }
+
+    /**
+     * 验证 C++ 可以不写 include，也可以在任何位置 include bits/stdc++.h（都走预编译头）；
+     * 预编译头用不上时 -Werror=invalid-pch 会让编译失败。
+     */
+    @Test
+    void cppUsesThePrecompiledStandardLibraryWhereverItIsIncluded() {
+        String[] programs = {
+                "int main() { std::vector<int> v{3, 1, 2}; std::sort(v.begin(), v.end()); std::cout << v[0]; }",
+                "#include <iostream>\n#include <bits/stdc++.h>\nusing namespace std;\n"
+                        + "int main() { vector<int> v{3, 1, 2}; sort(v.begin(), v.end()); cout << v[0]; }",
+        };
+        DockerLanguageDefinition cpp = DockerCppCodeSandbox.definition();
+        List<String> compile = new ArrayList<>(Arrays.asList(cpp.getCompileCommand()));
+        compile.add(1, "-Winvalid-pch");
+        compile.add(2, "-Werror=invalid-pch");
+        DockerLanguageDefinition strict = new DockerLanguageDefinition(QuestionSubmitLanguageEnum.CPLUSPLUS,
+                cpp.getImage(), cpp.getSourceFileName(), compile.toArray(new String[0]),
+                cpp.getRunCommand(Collections.emptyList()), null);
+        for (String code : programs) {
+            SandboxExecutionResult result = executionEngine.execute(ExecuteCodeRequest.builder()
+                    .code(code)
+                    .language("cpp")
+                    .cases(Collections.singletonList(inputCase("")))
+                    .build(), strict);
+
+            assertEquals(SandboxFailureType.NONE, result.getFailureType(), result.getDiagnostic());
+            assertEquals(Collections.singletonList("1"), result.getOutputList());
+        }
+    }
+
+    /**
+     * 验证 Java 镜像里的 AOT 缓存和沙箱的编译、运行参数对得上：-XX:AOTMode=on 时缓存用不上会直接报错。
+     */
+    @Test
+    void javaUsesTheAotCachesFromTheImage() {
+        DockerLanguageDefinition java = DockerJavaCodeSandbox.definition();
+        List<String> compile = new ArrayList<>(Arrays.asList(java.getCompileCommand()));
+        compile.add(1, "-J-XX:AOTMode=on");
+        List<String> run = new ArrayList<>(Arrays.asList(java.getRunCommand(Collections.emptyList())));
+        run.add(1, "-XX:AOTMode=on");
+        DockerLanguageDefinition strict = new DockerLanguageDefinition(QuestionSubmitLanguageEnum.JAVA,
+                java.getImage(), java.getSourceFileName(), compile.toArray(new String[0]),
+                run.toArray(new String[0]), null);
+        String code = "import com.google.gson.Gson;\n"
+                + "public class Main { public static void main(String[] args) { "
+                + "System.out.print(new Gson().toJson(new int[]{1, 2})); } }";
+
+        SandboxExecutionResult result = executionEngine.execute(ExecuteCodeRequest.builder()
+                .code(code)
+                .language("java")
+                .cases(Collections.singletonList(inputCase("")))
+                .build(), strict);
+
+        assertEquals(SandboxFailureType.NONE, result.getFailureType(), result.getDiagnostic());
+        assertEquals(Collections.singletonList("[1,2]"), result.getOutputList());
+    }
+
+    /**
+     * 验证 Python 用的是镜像里预先编译好的标准库 .pyc。
+     */
+    @Test
+    void pythonLoadsThePrecompiledStandardLibrary() {
+        String code = "import json, os\nprint(os.path.exists(json.__cached__), end='')";
+
+        ExecuteCodeResponse response = execute("python", code, Collections.singletonList(inputCase("")));
+
+        assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), response.getStatus());
+        assertEquals(Collections.singletonList("True"), response.getOutputList());
+    }
+
+    /**
+     * 验证直接 include nlohmann/json 的 C++ 代码单独编译：两份同时提交时，编译的时间段不重叠。
+     */
+    @Test
+    void compilesHeavyCppCodeAlone() throws Exception {
+        // 编译命令只是睡一会儿，把开始、结束时间写进诊断（带上源文件名，诊断清理时才会保留这一行）
+        DockerLanguageDefinition definition = new DockerLanguageDefinition(
+                QuestionSubmitLanguageEnum.CPLUSPLUS,
+                DockerPythonCodeSandbox.IMAGE,
+                "main.cpp",
+                new String[]{"python", "-c", "import sys, time; start = time.time(); time.sleep(1.5); "
+                        + "sys.stderr.write('main.cpp: %.3f %.3f' % (start, time.time())); sys.exit(1)"},
+                new String[]{"./main"},
+                null
+        );
+        ExecuteCodeRequest request = ExecuteCodeRequest.builder()
+                .code("#include <nlohmann/json.hpp>\nint main() {}")
+                .language("cpp")
+                .cases(Collections.singletonList(inputCase("")))
+                .build();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch ready = new CountDownLatch(2);
+            List<Future<SandboxExecutionResult>> futures = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    ready.await();
+                    return executionEngine.execute(request, definition);
+                }));
+            }
+            double[][] spans = new double[2][];
+            for (int i = 0; i < 2; i++) {
+                SandboxExecutionResult result = futures.get(i).get();
+                assertEquals(SandboxFailureType.COMPILE_ERROR, result.getFailureType(), result.getDiagnostic());
+                String line = result.getDiagnostic().substring(result.getDiagnostic().indexOf("main.cpp: ") + 10).trim();
+                String[] parts = line.split("\\s+");
+                spans[i] = new double[]{Double.parseDouble(parts[0]), Double.parseDouble(parts[1])};
+            }
+            assertTrue(spans[0][1] <= spans[1][0] || spans[1][1] <= spans[0][0],
+                    "compilations overlapped: " + Arrays.deepToString(spans));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * 验证启动时的清理只删带本服务标签的容器。
+     */
+    @Test
+    void removesLeftoverContainersByLabel() {
+        DockerClient dockerClient = DockerClientBuilder.getInstance().build();
+        String leftover = null;
+        String unrelated = null;
+        try {
+            leftover = dockerClient.createContainerCmd(DockerPythonCodeSandbox.IMAGE)
+                    .withLabels(Collections.singletonMap("oj-code-sandbox", "true"))
+                    .withEntrypoint("/bin/sleep").withCmd("60").exec().getId();
+            unrelated = dockerClient.createContainerCmd(DockerPythonCodeSandbox.IMAGE)
+                    .withEntrypoint("/bin/sleep").withCmd("60").exec().getId();
+
+            assertTrue(executionEngine.removeLeftoverContainers() >= 1);
+
+            String leftoverId = leftover;
+            assertThrows(NotFoundException.class,
+                    () -> dockerClient.inspectContainerCmd(leftoverId).exec());
+            assertNotNull(dockerClient.inspectContainerCmd(unrelated).exec());
+        } finally {
+            for (String id : new String[]{leftover, unrelated}) {
+                if (id != null) {
+                    try {
+                        dockerClient.removeContainerCmd(id).withForce(true).exec();
+                    } catch (Exception ignored) {
+                        // 已经删掉了
+                    }
+                }
+            }
+            try {
+                dockerClient.close();
+            } catch (Exception ignored) {
+                // 测试结束，关不掉也没关系
+            }
+        }
+    }
+
+    /**
      * 验证五种语言的语法或编译错误均返回源码定位。
      *
      * @param language       请求语言
@@ -421,7 +648,7 @@ class DockerSandboxIntegrationTest {
     void excludesCompilationMemoryFromRunPeak() {
         DockerLanguageDefinition definition = new DockerLanguageDefinition(
                 QuestionSubmitLanguageEnum.PYTHON,
-                "python:3.14-alpine",
+                DockerPythonCodeSandbox.IMAGE,
                 "main.py",
                 new String[]{"python", "-c",
                         "import time; data = bytearray(96 * 1024 * 1024); time.sleep(0.2)"},
@@ -474,7 +701,7 @@ class DockerSandboxIntegrationTest {
     void terminatesTimedOutCompilation() {
         DockerLanguageDefinition definition = new DockerLanguageDefinition(
                 QuestionSubmitLanguageEnum.PYTHON,
-                "python:3.14-alpine",
+                DockerPythonCodeSandbox.IMAGE,
                 "main.py",
                 new String[]{"sh", "-c", "sleep 31"},
                 new String[]{"python", "main.py"},
