@@ -33,7 +33,8 @@ RUN mkdir -p /opt/oj/lib && \
     rm -rf /tmp/oj
 
 # bits/stdc++.h 的预编译头：编译命令用 -include 强制带上它，用户代码怎么写 include 都不用再解析标准库
-RUN header="$(echo '#include <bits/stdc++.h>' | g++ ${CXXFLAGS} -x c++ -H -fsyntax-only - 2>&1 | head -n 1 | sed 's/^\. //')" && \
+# 用 -H 找到 bits/stdc++.h 的位置（输出的第一行）。用 sed 取第一行而不是 head：head 提前退出会让 g++ 失败，pipefail 下整条命令就失败了
+RUN header="$(echo '#include <bits/stdc++.h>' | g++ ${CXXFLAGS} -x c++ -H -fsyntax-only - 2>&1 | sed -n '1s/^\. //p')" && \
     test -f "${header}" && \
     mkdir -p /opt/oj/pch/bits && \
     cp "${header}" /opt/oj/pch/bits/stdc++.h && \
