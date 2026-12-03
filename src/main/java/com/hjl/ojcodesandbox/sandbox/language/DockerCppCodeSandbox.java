@@ -8,12 +8,13 @@ import org.springframework.stereotype.Component;
  * 使用 GCC 15 编译并执行 C++17 代码。
  *
  * <p>镜像（deploy/docker/cpp）里有判题读写库：头文件在 /opt/oj/include（oj/io.hpp 等），JSON 的解析和生成
- * 预先编译在 /opt/oj/lib/liboj.a，用户代码不用每次编译 JSON 库；还有 bits/stdc++.h 的预编译头（/opt/oj/pch）。
+ * 预先编译在 /opt/oj/lib/liboj.a，用户代码不用每次编译 JSON 库；链表 oj/list.hpp、二叉树 oj/tree.hpp；
+ * 还有 bits/stdc++.h 的预编译头（/opt/oj/pch）。
  */
 @Component
 public class DockerCppCodeSandbox extends AbstractDockerCodeSandbox {
 
-    public static final String IMAGE = "oj-code-sandbox/cpp:gcc15-r1";
+    public static final String IMAGE = "oj-code-sandbox/cpp:gcc15-r2";
 
     /**
      * 编译命令。

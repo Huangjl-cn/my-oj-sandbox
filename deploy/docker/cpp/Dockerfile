@@ -45,4 +45,4 @@ COPY oj/include/oj/ /opt/oj/include/oj/
 
 LABEL org.opencontainers.image.title="GCC with the OJ I/O library" \
       org.opencontainers.image.description="GCC 15 sandbox image: OJ JSON I/O library (liboj.a), precompiled bits/stdc++.h, nlohmann/json headers" \
-      org.opencontainers.image.version="gcc15-r1-nlohmann-json-${NLOHMANN_JSON_VERSION}"
+      org.opencontainers.image.version="gcc15-r2-nlohmann-json-${NLOHMANN_JSON_VERSION}"

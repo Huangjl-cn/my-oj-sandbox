@@ -1,6 +1,9 @@
 package oj.aot;
 
 import com.google.gson.Gson;
+import oj.io.Json;
+import oj.io.ListNode;
+import oj.io.TreeNode;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -19,8 +22,8 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * 构建镜像时生成 AOT 缓存用的训练程序：按初始代码模板的方式读写各种类型，再用一遍常用集合，
- * 让 JDK 和 Gson 里这些类提前加载、链接好。放在 oj.aot 包里，不会和用户代码里的类重名。
+ * 构建镜像时生成 AOT 缓存用的训练程序：按初始代码模板的方式读写各种类型（包括链表、二叉树），再用一遍常用集合，
+ * 让 JDK、Gson 和判题读写库里这些类提前加载、链接好。放在 oj.aot 包里，不会和用户代码里的类重名。
  */
 public final class Train {
 
@@ -29,6 +32,7 @@ public final class Train {
 
     public static void main(String[] args) throws IOException {
         Gson json = new Gson();
+        Gson oj = Json.gson();
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
         StringBuilder out = new StringBuilder();
         String line;
@@ -37,7 +41,36 @@ public final class Train {
             if (line.isEmpty()) {
                 continue;
             }
-            if (line.startsWith("[[")) {
+            if (line.startsWith("L")) {
+                ListNode head = oj.fromJson(line.substring(1), ListNode.class);
+                ListNode reversed = null;
+                for (ListNode node = head; node != null; ) {
+                    ListNode next = node.next;
+                    node.next = reversed;
+                    reversed = node;
+                    node = next;
+                }
+                out.append(oj.toJson(reversed, ListNode.class));
+            } else if (line.startsWith("T")) {
+                TreeNode root = oj.fromJson(line.substring(1), TreeNode.class);
+                Deque<TreeNode> stack = new ArrayDeque<>();
+                if (root != null) {
+                    stack.push(root);
+                }
+                while (!stack.isEmpty()) {
+                    TreeNode node = stack.pop();
+                    TreeNode left = node.left;
+                    node.left = node.right;
+                    node.right = left;
+                    if (node.left != null) {
+                        stack.push(node.left);
+                    }
+                    if (node.right != null) {
+                        stack.push(node.right);
+                    }
+                }
+                out.append(oj.toJson(root, TreeNode.class)).append(oj.toJson(new int[]{1, 2}));
+            } else if (line.startsWith("[[")) {
                 int[][] matrix = json.fromJson(line, int[][].class);
                 List<List<Integer>> rows = new ArrayList<>();
                 for (int[] row : matrix) {

@@ -1,4 +1,4 @@
-// 部署时用它预热 Go 的编译缓存（oj-gocache 卷）：把做题常用的标准库包先编译一遍，
+// 部署时用它预热 Go 的编译缓存（oj-gocache 卷）：把做题常用的标准库包和判题读写库 oj 先编译一遍，
 // 缓存丢了以后的第一次提交就不用从头编译标准库（实测要 19 秒、218MB）。见 prepare-sandbox-images.sh
 package main
 
@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"math/bits"
+	"oj"
 	"os"
 	"slices"
 	"sort"
@@ -50,6 +51,12 @@ func main() {
 	sort.Ints(nums)
 	keys := slices.Collect(maps.Keys(map[string]int{"a": 1}))
 	encoded, _ := json.Marshal(nums)
-	fmt.Fprint(out, string(encoded), len(keys), math.MaxInt64 > 0, bits.OnesCount(7),
+	var root *oj.TreeNode
+	_ = oj.UnmarshalTree([]byte("[1,null,2]"), &root)
+	tree, _ := oj.MarshalTree(root)
+	var head *oj.ListNode
+	_ = oj.UnmarshalList([]byte("[1,2]"), &head)
+	list, _ := oj.MarshalList(head)
+	fmt.Fprint(out, string(encoded), string(tree), string(list), len(keys), math.MaxInt64 > 0, bits.OnesCount(7),
 		strconv.Itoa(queue.Len()), strings.TrimSpace(" x "), unicode.IsDigit('1'))
 }

@@ -1,5 +1,6 @@
 #pragma once
 // 二叉树：和 LeetCode 一样按层序写成数组，空位写 null，末尾的 null 省略，例如 [1,null,2,3]
+#include <stdexcept>
 #include <vector>
 
 #include "oj/io.hpp"
@@ -15,6 +16,9 @@ struct TreeNode {
 
 namespace oj {
 template <> struct Codec<TreeNode*> {
+    // 超过这么多个节点就当作有环（左右孩子指回了祖先）
+    static constexpr std::size_t MAX_NODES = 1000000;
+
     static TreeNode* from(const Value& v) {
         std::size_t n = v.size();
         if (n == 0 || v[0].is_null()) return nullptr;
@@ -36,8 +40,9 @@ template <> struct Codec<TreeNode*> {
     static void to(Out& out, TreeNode* root) {
         std::vector<TreeNode*> order;
         if (root) order.push_back(root);
-        for (std::size_t i = 0; i < order.size(); ++i) {
+        for (std::size_t i = 0, nodes = 0; i < order.size(); ++i) {
             if (order[i]) {
+                if (++nodes > MAX_NODES) throw std::runtime_error("TreeNode: the tree has a cycle");
                 order.push_back(order[i]->left);
                 order.push_back(order[i]->right);
             }
