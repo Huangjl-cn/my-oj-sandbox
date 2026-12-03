@@ -1,16 +1,30 @@
 # 沙箱 Docker 镜像
 
-五种语言各用一个镜像。官方镜像都固定完整版本和多架构清单 digest，避免同一标签在不同时间指向不同内容。C++、Java、Python 在官方镜像上加了东西，Dockerfile 在 `deploy/docker/` 下，本地构建，不在 Docker Hub 上；Go 和 JavaScript 直接用官方镜像，重新标记为代码引用的名称。
+五种语言各用一个镜像，都在官方镜像上加了判题读写库等东西，Dockerfile 在 `deploy/docker/<目录>/` 下，本地构建，不在 Docker Hub 上。基础镜像固定完整版本和多架构清单 digest（写在 Dockerfile 的 `FROM` 里，于 2026-08-10 通过 `docker buildx imagetools inspect` 核对），避免同一标签在不同时间指向不同内容。
 
-| 语言 | 代码使用的镜像名称 | 基础镜像 | 镜像里加的东西 |
+| 语言 | 代码使用的镜像名称 | 构建目录 | 基础镜像 | 镜像里加的东西 |
+| --- | --- | --- | --- | --- |
+| C++ | `oj-code-sandbox/cpp:gcc15-r2` | `cpp` | `gcc:15.3.0-trixie` | 判题读写库（`/opt/oj`）、`bits/stdc++.h` 的预编译头、nlohmann/json `3.12.0` |
+| Java | `oj-code-sandbox/java:temurin25-r2` | `java` | `eclipse-temurin:25.0.3_9-jdk-alpine-3.23` | Gson `2.14.0` 和判题读写库（`/opt/libs`）、JVM 和 javac 的 AOT 缓存（`/opt/oj`） |
+| Python | `oj-code-sandbox/python:3.14-r2` | `python` | `python:3.14.6-alpine3.24` | 判题读写库 `oj`（`site-packages`），标准库和它预先编译成 `.pyc` |
+| Go | `oj-code-sandbox/go:1.25-r1` | `go` | `golang:1.25.12-alpine3.24` | 判题读写库 `oj`（`$GOROOT/src/oj`）；编译缓存放在 `oj-gocache` 卷里，部署时预热 |
+| JavaScript | `oj-code-sandbox/node:24-r1` | `javascript` | `node:24.19.0-alpine3.24` | 判题读写库 `oj`（`/node_modules/oj`） |
+
+## 判题读写库：链表和二叉树
+
+用例里链表写成数组 `[1,2,3]`，二叉树和 LeetCode 一样按层序写成数组、空位写 `null`：`[1,null,2,3]`，空的都是 `[]`。五种语言的读写库都有和 LeetCode 一样的 `ListNode`（`val`、`next`）和 `TreeNode`（`val`、`left`、`right`），负责和数组互相转换；写树时省略末尾的 `null`，答案是空指针时写 `[]`；链表或树里有环时（超过一百万个节点）报运行错误，不会一直输出到超时。
+
+| 语言 | 引入 | 读一行 | 写答案 |
 | --- | --- | --- | --- |
-| C++ | `oj-code-sandbox/cpp:gcc15-r1` | `gcc:15.3.0-trixie` | 判题读写库（`/opt/oj`）、`bits/stdc++.h` 的预编译头、nlohmann/json `3.12.0` |
-| Java | `oj-code-sandbox/java:temurin25-r1` | `eclipse-temurin:25.0.3_9-jdk-alpine-3.23` | Gson `2.14.0`（`/opt/libs/gson.jar`）、JVM 和 javac 的 AOT 缓存（`/opt/oj`） |
-| Python | `oj-code-sandbox/python:3.14-r1` | `python:3.14.6-alpine3.24` | 标准库预先编译成 `.pyc` |
-| Go | `golang:1.25-alpine` | `golang:1.25.12-alpine3.24` | 无；编译缓存放在 `oj-gocache` 卷里，部署时预热 |
-| JavaScript | `node:24-alpine` | `node:24.19.0-alpine3.24` | 无 |
+| C++ | `#include <oj/tree.hpp>`（链表 `oj/list.hpp`） | `TreeNode* root = oj::read<TreeNode*>();` | `oj::write(answer);` |
+| Java | `import oj.io.*;`，`Gson JSON = Json.gson()` | `JSON.fromJson(line, TreeNode.class)` | `JSON.toJson(answer, TreeNode.class)` |
+| Python | `from oj import TreeNode` | `TreeNode.from_list(json.loads(input()))` | `json.dumps(TreeNode.to_list(answer), separators=(",", ":"))` |
+| JavaScript | `const { TreeNode } = require("oj");` | `TreeNode.fromArray(JSON.parse(line))` | `JSON.stringify(TreeNode.toArray(answer))` |
+| Go | `import "oj"`，`type TreeNode = oj.TreeNode` | `oj.UnmarshalTree(line, &root)` | `oj.MarshalTree(answer)` |
 
-digest 写在 Dockerfile 的 `FROM` 和 `deploy/prepare-sandbox-images.sh` 里，于 2026-08-10 通过 `docker buildx imagetools inspect` 核对，均为官方镜像的多架构清单 digest。
+链表把上面的 `TreeNode` 换成 `ListNode`、`Tree` 换成 `List`。Java 的 `Json.gson()` 和 `new Gson()` 的输出格式一样，只是多认得这两种类型，数组 `TreeNode[]` 等也能直接读写。
+
+加新的数据结构（例如 N 叉树、图）：五个构建目录的读写库各加一份，镜像标签的 `r` 号加一，集成测试补上来回读写；后端加值类型和模板（见 my-oj-backend 的 `QuestionStarterCodeDefaults`）。
 
 ## 准备镜像
 
@@ -18,9 +32,11 @@ digest 写在 Dockerfile 的 `FROM` 和 `deploy/prepare-sandbox-images.sh` 里�
 bash deploy/prepare-sandbox-images.sh   # 开发机需要能访问 Docker；服务器上用 sudo 执行部署包里的同名脚本
 ```
 
-脚本先检查五个镜像，缺哪个补哪个：C++、Java、Python 按 `deploy/docker/<cpp|java|python>/Dockerfile` 一个一个构建，Go 和 Node.js 按 digest 拉取后重新标记。已经都有时跳过构建和下载。最后每次都预热 Go 的编译缓存：用 `deploy/docker/go/warm.go` 把做题常用的标准库包编译进 `oj-gocache` 卷，缓存是热的时候几秒就完。
+脚本先检查五个镜像，缺哪个就按 `deploy/docker/<目录>/Dockerfile` 构建哪个，一个一个来。已经都有时跳过构建。最后每次都预热 Go 的编译缓存：用 `deploy/docker/go/warm.go` 把做题常用的标准库包编译进 `oj-gocache` 卷，缓存是热的时候几秒就完。
 
 构建需要能访问 Docker Hub、GitHub（nlohmann/json）和 Maven Central（Gson）；镜像准备好以后，沙箱处理请求时不联网。
+
+服务器内存小时，构建 C++ 镜像的预编译头那一步会因为换页慢很多（实测前后端都开着时要两分多钟，期间网站会变慢），挑访问少的时候；以后只改读写库的头文件时这一层用缓存，不会重编。
 
 ## C++：判题读写库
 
@@ -44,7 +60,7 @@ nlohmann/json 整个写在头文件里，用户代码每 include 一次就要把
 | `deploy/docker/cpp/oj/io.cpp` → `/opt/oj/lib/liboj.a` | JSON 的解析和生成，用 nlohmann/json 实现，构建镜像时编译一次 |
 | `oj/include/oj/core.hpp` | 上面这层的接口：`Value`（读到的 JSON 值）、`Out`（要写的 JSON 值）。覆盖 JSON 的全部取值，以后不用改 |
 | `oj/include/oj/io.hpp` | C++ 类型和 JSON 的对应关系（`Codec<T>`），用户代码 include 它 |
-| `oj/include/oj/list.hpp`、`tree.hpp` | 链表 `ListNode*`、二叉树 `TreeNode*`，和 LeetCode 的写法一样（树按层序，空位写 `null`） |
+| `oj/include/oj/list.hpp`、`tree.hpp` | 链表 `ListNode*`、二叉树 `TreeNode*`（见上面「链表和二叉树」） |
 
 支持的类型：`int`、`long`、`long long`、`float`、`double`、`bool`、`char`（长度为 1 的字符串）、`std::string`，以及由它们组合出来的 `std::vector<T>`（任意层）、`std::optional<T>`（`null`）、`std::map<std::string, T>` 和 `std::unordered_map<std::string, T>`（对象）。不支持的类型在编译时报 `oj::read / oj::write does not support this type`。
 
@@ -81,17 +97,12 @@ JDK 25 的 AOT 缓存把类的加载、链接结果存下来，下次启动直�
 ## 手动构建
 
 ```bash
-docker build --tag oj-code-sandbox/cpp:gcc15-r1 deploy/docker/cpp
-docker build --tag oj-code-sandbox/java:temurin25-r1 deploy/docker/java
-docker build --tag oj-code-sandbox/python:3.14-r1 deploy/docker/python
-
-docker pull golang:1.25.12-alpine3.24@sha256:56961d79ea8129efddcc0b8643fd8a5416b4e6228cfd477e3fd61deb2672c587
-docker image tag golang@sha256:56961d79ea8129efddcc0b8643fd8a5416b4e6228cfd477e3fd61deb2672c587 golang:1.25-alpine
-docker pull node:24.19.0-alpine3.24@sha256:d32cdf619f63fe0471182d08996dd516c6275bb5fd31ae06e55a570bd9e1ad43
-docker image tag node@sha256:d32cdf619f63fe0471182d08996dd516c6275bb5fd31ae06e55a570bd9e1ad43 node:24-alpine
+for language in cpp java python go javascript; do
+    docker build --tag "oj-code-sandbox/<名称:标签，见上表>" "deploy/docker/${language}"
+done
 ```
 
-重新标记不会复制镜像层，也不会改变镜像内容。验证：`RUN_DOCKER_TESTS=true mvn test -Dtest=DockerSandboxIntegrationTest`。
+每个镜像的名称和标签以 `deploy/prepare-sandbox-images.sh` 为准。验证：`RUN_DOCKER_TESTS=true mvn test -Dtest=DockerSandboxIntegrationTest`。
 
 ## 更新规则
 
@@ -102,7 +113,7 @@ docker image tag node@sha256:d32cdf619f63fe0471182d08996dd516c6275bb5fd31ae06e55
 镜像名称写在这几处，要一起改：
 
 - `src/main/java/.../sandbox/language/Docker*CodeSandbox.java` 的 `IMAGE`（集成测试也引用它）
-- `deploy/prepare-sandbox-images.sh`（镜像名称；官方镜像的完整标签和 digest）
+- `deploy/prepare-sandbox-images.sh`（镜像名称）
 - `deploy/install-oj-sandbox.sh`（安装后检查的镜像名称）
 - `deploy/docker/*/Dockerfile`（基础镜像和依赖版本）
 - 本文和 README 的镜像表

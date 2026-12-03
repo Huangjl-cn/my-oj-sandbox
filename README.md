@@ -48,13 +48,13 @@ flowchart LR
 
 | 语言 | 镜像 | 编译 | 运行 |
 |------|------|------|------|
-| Java | `oj-code-sandbox/java:temurin25-r1`（本地构建） | `javac`（AOT 缓存） | `java`（AOT 缓存） |
-| C++ | `oj-code-sandbox/cpp:gcc15-r1`（本地构建） | `g++ -O2 -std=c++17`（预编译头、判题读写库） | `./main` |
-| Go | `golang:1.25-alpine` | `go build` | `./main` |
-| Python | `oj-code-sandbox/python:3.14-r1`（本地构建） | `py_compile` | `python` |
-| JavaScript | `node:24-alpine` | `node --check` | `node` |
+| Java | `oj-code-sandbox/java:temurin25-r2` | `javac`（AOT 缓存） | `java`（AOT 缓存） |
+| C++ | `oj-code-sandbox/cpp:gcc15-r2` | `g++ -O2 -std=c++17`（预编译头、判题读写库） | `./main` |
+| Go | `oj-code-sandbox/go:1.25-r1` | `go build` | `./main` |
+| Python | `oj-code-sandbox/python:3.14-r2` | `py_compile` | `python` |
+| JavaScript | `oj-code-sandbox/node:24-r1` | `node --check` | `node` |
 
-C++ 镜像带判题读写库（`oj::read` / `oj::write`，JSON 的解析和生成预先编译好）、`bits/stdc++.h` 的预编译头和 nlohmann/json；Java 镜像带 Gson 和 JVM、javac 的 AOT 缓存；Python 镜像的标准库预先编译成 `.pyc`。Dockerfile 在 `deploy/docker/`，不在 Docker Hub 上。Go 使用 `oj-gocache` named volume 持久化构建缓存，部署时预热。同一时间最多编译 2 份代码。详见 [沙箱 Docker 镜像](./docs/sandbox-images.md)。
+五个镜像都是本地构建（Dockerfile 在 `deploy/docker/`，不在 Docker Hub 上），每个都带判题读写库：链表 `ListNode`、二叉树 `TreeNode` 和 JSON 数组互相转换，C++ 的还管所有类型的读写（`oj::read` / `oj::write`）。另外 C++ 镜像有 `bits/stdc++.h` 的预编译头和 nlohmann/json，Java 镜像有 Gson 和 JVM、javac 的 AOT 缓存，Python 镜像的标准库预先编译成 `.pyc`。Go 使用 `oj-gocache` named volume 持久化构建缓存，部署时预热。同一时间最多编译 2 份代码。详见 [沙箱 Docker 镜像](./docs/sandbox-images.md)。
 
 ## 快速开始
 
@@ -65,7 +65,7 @@ C++ 镜像带判题读写库（`oj::read` / `oj::write`，JSON 的解析和生�
 - **JDK 8**（不能用 JDK 21 及以上：pom 固定的 Lombok 1.18.28 不支持）、Maven 3.6+。
 
 ```bash
-# 1. 准备五种语言的镜像（首次执行；本地构建 C++、Java、Python 镜像，按固定 digest 拉取 Go 和 Node.js，已存在的会跳过）
+# 1. 准备五种语言的镜像（首次执行；按 deploy/docker 下的 Dockerfile 本地构建，已存在的会跳过）
 bash deploy/prepare-sandbox-images.sh
 
 # 2. 启动服务（自动激活 dev profile，监听 127.0.0.1:8100）
@@ -147,7 +147,7 @@ src/main/java/com/hjl/ojcodesandbox/
 ├── model/               # 请求/响应/枚举（ExecuteCodeRequest 等）
 └── OjCodeSandboxApplication.java
 deploy/
-├── docker/              # 镜像的构建目录：cpp（含判题读写库）、java（含 AOT 训练程序）、python、go（缓存预热程序）
+├── docker/              # 五种语言镜像的构建目录（各带判题读写库；java 含 AOT 训练程序，go 含缓存预热程序）
 ├── package-oj-sandbox.sh       # 生成离线部署包
 ├── prepare-sandbox-images.sh   # 准备五种语言镜像（开发机和服务器通用）
 └── install-oj-sandbox.sh       # 服务器安装脚本（打包后为 install.sh）

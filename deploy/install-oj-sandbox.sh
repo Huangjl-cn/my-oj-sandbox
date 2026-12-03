@@ -281,11 +281,11 @@ warn_about_missing_images() {
     local image
     local missing_images=()
     local required_images=(
-        "oj-code-sandbox/java:temurin25-r1"
-        "oj-code-sandbox/cpp:gcc15-r1"
-        "golang:1.25-alpine"
-        "oj-code-sandbox/python:3.14-r1"
-        "node:24-alpine"
+        "oj-code-sandbox/java:temurin25-r2"
+        "oj-code-sandbox/cpp:gcc15-r2"
+        "oj-code-sandbox/go:1.25-r1"
+        "oj-code-sandbox/python:3.14-r2"
+        "oj-code-sandbox/node:24-r1"
     )
 
     for image in "${required_images[@]}"; do

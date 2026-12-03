@@ -17,7 +17,7 @@
   - `sandbox/dispatch`：分发器和语言注册表；`sandbox/docker`：执行引擎；`sandbox/language`：各语言实现；`sandbox/result`：结果模型、诊断清洗、响应工厂；
   - 根包的 `CodeSandbox` 是沙箱契约；`sandbox/runner` 解析 oj-runner 的输出。
 - `runner/`：`oj-runner.c`（在运行容器里依次跑用例、计时、计内存、判超限，设计见 `docs/oj-runner.md`）和 `build.sh`（静态编译到 `runner/build/oj-runner`，已 gitignore）。
-- `deploy/`：打包、镜像准备和安装脚本；`deploy/docker/` 是镜像的构建目录（C++ 判题读写库、Java AOT 训练程序、Python 镜像的 Dockerfile，Go 编译缓存的预热程序），说明见 `docs/sandbox-images.md`。
+- `deploy/`：打包、镜像准备和安装脚本；`deploy/docker/<语言>/` 是五种语言镜像的构建目录，各带判题读写库（链表、二叉树等，C++ 的还管所有类型的读写），另有 Java 的 AOT 训练程序、Go 编译缓存的预热程序，说明见 `docs/sandbox-images.md`。
 - `docs/`：只写现在的做法。改了代码就同步改文档，过时的直接删掉，以前的方案和数据看 git 历史，不在文档里留旧版本。
 - `tmpCode/`：运行时临时目录，已 gitignore，不要往里放文件。
 

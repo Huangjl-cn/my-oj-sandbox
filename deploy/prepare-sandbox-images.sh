@@ -6,18 +6,13 @@ IFS=$'\n\t'
 SCRIPT_DIRECTORY="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 DOCKERFILE_DIRECTORY="${SCRIPT_DIRECTORY}/docker"
 
-# 自己构建的镜像（deploy/docker/<目录>/Dockerfile）。内容变了就把标签里的 r 号加一，和 Docker*CodeSandbox 里的一起改
-JAVA_IMAGE="oj-code-sandbox/java:temurin25-r1"
-CPP_IMAGE="oj-code-sandbox/cpp:gcc15-r1"
-PYTHON_IMAGE="oj-code-sandbox/python:3.14-r1"
-
-GO_SOURCE="golang:1.25.12-alpine3.24@sha256:56961d79ea8129efddcc0b8643fd8a5416b4e6228cfd477e3fd61deb2672c587"
-GO_DIGEST_REFERENCE="golang@sha256:56961d79ea8129efddcc0b8643fd8a5416b4e6228cfd477e3fd61deb2672c587"
-GO_IMAGE="golang:1.25-alpine"
-
-NODE_SOURCE="node:24.19.0-alpine3.24@sha256:d32cdf619f63fe0471182d08996dd516c6275bb5fd31ae06e55a570bd9e1ad43"
-NODE_DIGEST_REFERENCE="node@sha256:d32cdf619f63fe0471182d08996dd516c6275bb5fd31ae06e55a570bd9e1ad43"
-NODE_IMAGE="node:24-alpine"
+# 五种语言的镜像都由 deploy/docker/<目录>/Dockerfile 构建（基础镜像按 digest 固定）。
+# 目录里的内容变了就把标签里的 r 号加一，和 Docker*CodeSandbox 里的一起改
+JAVA_IMAGE="oj-code-sandbox/java:temurin25-r2"
+CPP_IMAGE="oj-code-sandbox/cpp:gcc15-r2"
+PYTHON_IMAGE="oj-code-sandbox/python:3.14-r2"
+GO_IMAGE="oj-code-sandbox/go:1.25-r1"
+NODE_IMAGE="oj-code-sandbox/node:24-r1"
 
 # Go 的编译缓存卷，和 DockerGoCodeSandbox 里的一致
 GO_CACHE_VOLUME="oj-gocache"
@@ -44,16 +39,6 @@ verify_platform() {
             fail "Sandbox images require x86_64; current architecture is $(uname -m)"
             ;;
     esac
-}
-
-pull_and_tag() {
-    local source_image="$1"
-    local digest_reference="$2"
-    local target_image="$3"
-
-    log "Pulling ${source_image}"
-    docker pull "${source_image}"
-    docker image tag "${digest_reference}" "${target_image}"
 }
 
 build_image() {
@@ -110,10 +95,8 @@ main() {
         docker image inspect "${JAVA_IMAGE}" >/dev/null 2>&1 || build_image "${JAVA_IMAGE}" java
         docker image inspect "${CPP_IMAGE}" >/dev/null 2>&1 || build_image "${CPP_IMAGE}" cpp
         docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1 || build_image "${PYTHON_IMAGE}" python
-        docker image inspect "${GO_IMAGE}" >/dev/null 2>&1 \
-            || pull_and_tag "${GO_SOURCE}" "${GO_DIGEST_REFERENCE}" "${GO_IMAGE}"
-        docker image inspect "${NODE_IMAGE}" >/dev/null 2>&1 \
-            || pull_and_tag "${NODE_SOURCE}" "${NODE_DIGEST_REFERENCE}" "${NODE_IMAGE}"
+        docker image inspect "${GO_IMAGE}" >/dev/null 2>&1 || build_image "${GO_IMAGE}" go
+        docker image inspect "${NODE_IMAGE}" >/dev/null 2>&1 || build_image "${NODE_IMAGE}" javascript
     fi
 
     warm_go_cache

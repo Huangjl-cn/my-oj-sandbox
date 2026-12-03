@@ -47,3 +47,7 @@ out/
 ### 操作系统 ###
 .DS_Store
 Thumbs.db
+
+# Python 字节码（本地试运行判题读写库时生成）
+__pycache__/
+*.pyc

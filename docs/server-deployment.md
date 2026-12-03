@@ -15,11 +15,12 @@ my-oj/
 │   ├── install.sh
 │   ├── prepare-sandbox-images.sh
 │   ├── SHA256SUMS
-│   ├── docker/              # 镜像的构建目录（Dockerfile、C++ 读写库、Java 训练程序、Go 缓存预热程序）
+│   ├── docker/              # 五种语言镜像的构建目录（Dockerfile、判题读写库、Java 训练程序、Go 缓存预热程序）
 │   │   ├── cpp/
 │   │   ├── java/
 │   │   ├── python/
-│   │   └── go/
+│   │   ├── go/
+│   │   └── javascript/
 │   ├── runner/
 │   │   └── oj-runner
 │   └── runtime/
@@ -86,7 +87,7 @@ sudo bash oj-sandbox/prepare-sandbox-images.sh   # 准备五种语言的镜像�
 sudo bash oj-sandbox/install.sh                  # 安装并启动服务
 ```
 
-`prepare-sandbox-images.sh` 会先检查五个目标镜像，已存在的不重复构建或下载；缺失的用随部署目录提供的 Dockerfile 构建 C++、Java、Python 镜像（一个一个来），按固定 digest 拉取 Go 和 Node.js 官方镜像。最后预热 Go 的编译缓存。处理缺失镜像需要服务器能访问 Docker Hub、GitHub 和 Maven Central；镜像准备完成后，沙箱处理用户请求时不会联网下载依赖。
+`prepare-sandbox-images.sh` 会先检查五个目标镜像，已存在的不重复构建或下载；缺失的用随部署目录提供的 Dockerfile 一个一个构建。最后预热 Go 的编译缓存。处理缺失镜像需要服务器能访问 Docker Hub、GitHub 和 Maven Central；镜像准备完成后，沙箱处理用户请求时不会联网下载依赖。
 
 在内存小的服务器上构建 C++ 镜像时，编译读写库和预编译头各要十几秒、两百 MB 左右内存（已经用参数压低过），尽量挑访问少的时候。
 

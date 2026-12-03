@@ -6,11 +6,13 @@ import org.springframework.stereotype.Component;
 
 /**
  * 使用 Node.js 24 检查并执行 JavaScript 代码。
+ *
+ * <p>镜像（deploy/docker/javascript）根目录的 node_modules 里有判题读写库：const { ListNode, TreeNode } = require("oj")。
  */
 @Component
 public class DockerJavaScriptCodeSandbox extends AbstractDockerCodeSandbox {
 
-    public static final String IMAGE = "node:24-alpine";
+    public static final String IMAGE = "oj-code-sandbox/node:24-r1";
 
     /**
      * 创建 JavaScript Docker 沙箱。

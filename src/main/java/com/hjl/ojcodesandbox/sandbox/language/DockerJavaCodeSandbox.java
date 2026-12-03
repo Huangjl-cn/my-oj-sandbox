@@ -13,19 +13,24 @@ import org.springframework.stereotype.Component;
 @Component
 public class DockerJavaCodeSandbox extends AbstractDockerCodeSandbox {
 
-    public static final String IMAGE = "oj-code-sandbox/java:temurin25-r1";
+    public static final String IMAGE = "oj-code-sandbox/java:temurin25-r2";
+
+    /**
+     * 用户代码能用的库：Gson 和判题读写库（链表 oj.io.ListNode、二叉树 oj.io.TreeNode、认得它们的 oj.io.Json.gson()）
+     */
+    static final String LIBRARY_CLASSPATH = "/opt/libs/gson.jar:/opt/libs/oj-io.jar";
 
     /**
      * 生成缓存时的类路径；运行时的类路径必须以它开头，用户代码所在的 /app 只能放在后面
      */
-    static final String AOT_CLASSPATH = "/opt/libs/gson.jar:/opt/oj/oj-aot.jar";
+    static final String AOT_CLASSPATH = "/opt/libs/gson.jar:/opt/libs/oj-io.jar:/opt/oj/oj-aot.jar";
 
     /**
      * 编译命令：javac 用缓存，并且只用 C1 编译器（javac 运行时间短，等不到 C2 发挥作用）
      */
     static final String[] COMPILE_COMMAND = {
             "javac", "-J-XX:AOTCache=/opt/oj/javac.aot", "-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1",
-            "-encoding", "UTF-8", "-cp", "/opt/libs/gson.jar", "Main.java"
+            "-encoding", "UTF-8", "-cp", LIBRARY_CLASSPATH, "Main.java"
     };
 
     /**

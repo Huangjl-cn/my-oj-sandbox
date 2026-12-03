@@ -383,6 +383,110 @@ class DockerSandboxIntegrationTest {
     }
 
     /**
+     * 提供五种语言读一个链表、一个二叉树再原样写出去的程序（用镜像里的判题读写库）。
+     *
+     * @return 链表、二叉树读写程序参数
+     */
+    private static Stream<Arguments> listAndTreePrograms() {
+        String cpp = "#include <oj/list.hpp>\n"
+                + "#include <oj/tree.hpp>\n"
+                + "using namespace std;\n"
+                + "int main() {\n"
+                + "    ListNode* head = oj::read<ListNode*>();\n"
+                + "    TreeNode* root = oj::read<TreeNode*>();\n"
+                + "    oj::write(head);\n"
+                + "    cout << '\\n';\n"
+                + "    oj::write(root);\n"
+                + "}\n";
+        String java = "import com.google.gson.Gson;\n"
+                + "import java.io.*;\n"
+                + "import oj.io.*;\n"
+                + "public class Main { public static void main(String[] args) throws IOException {\n"
+                + "    Gson json = Json.gson();\n"
+                + "    BufferedReader in = new BufferedReader(new InputStreamReader(System.in));\n"
+                + "    ListNode head = json.fromJson(in.readLine(), ListNode.class);\n"
+                + "    TreeNode root = json.fromJson(in.readLine(), TreeNode.class);\n"
+                + "    System.out.print(json.toJson(head, ListNode.class) + \"\\n\" + json.toJson(root, TreeNode.class));\n"
+                + "} }\n";
+        String python = "import json\n"
+                + "from oj import ListNode, TreeNode\n"
+                + "head = ListNode.from_list(json.loads(input()))\n"
+                + "root = TreeNode.from_list(json.loads(input()))\n"
+                + "print(json.dumps(ListNode.to_list(head), separators=(',', ':')) + '\\n'"
+                + " + json.dumps(TreeNode.to_list(root), separators=(',', ':')), end='')\n";
+        String javascript = "const { ListNode, TreeNode } = require(\"oj\");\n"
+                + "const lines = require(\"fs\").readFileSync(0, \"utf8\").split(\"\\n\");\n"
+                + "const head = ListNode.fromArray(JSON.parse(lines[0]));\n"
+                + "const root = TreeNode.fromArray(JSON.parse(lines[1]));\n"
+                + "process.stdout.write(JSON.stringify(ListNode.toArray(head)) + \"\\n\""
+                + " + JSON.stringify(TreeNode.toArray(root)));\n";
+        String go = "package main\n"
+                + "import (\n\"bufio\"\n\"fmt\"\n\"oj\"\n\"os\"\n)\n"
+                + "type ListNode = oj.ListNode\n"
+                + "type TreeNode = oj.TreeNode\n"
+                + "func main() {\n"
+                + "    in := bufio.NewReader(os.Stdin)\n"
+                + "    a, _ := in.ReadBytes('\\n')\n"
+                + "    b, _ := in.ReadBytes('\\n')\n"
+                + "    var head *ListNode\n"
+                + "    var root *TreeNode\n"
+                + "    _ = oj.UnmarshalList(a, &head)\n"
+                + "    _ = oj.UnmarshalTree(b, &root)\n"
+                + "    x, _ := oj.MarshalList(head)\n"
+                + "    y, _ := oj.MarshalTree(root)\n"
+                + "    fmt.Print(string(x) + \"\\n\" + string(y))\n"
+                + "}\n";
+        return Stream.of(
+                Arguments.of("cpp", cpp),
+                Arguments.of("java", java),
+                Arguments.of("python", python),
+                Arguments.of("javascript", javascript),
+                Arguments.of("go", go)
+        );
+    }
+
+    /**
+     * 验证五种语言的判题读写库读写链表、二叉树的结果一致：空的、一个节点、带 null 的树；
+     * 用例里树末尾多写的 null 输出时省略。
+     *
+     * @param language 请求语言
+     * @param code     读写链表、二叉树的源代码
+     */
+    @ParameterizedTest(name = "{0} reads and writes lists and trees")
+    @MethodSource("listAndTreePrograms")
+    void readsAndWritesListsAndTrees(String language, String code) {
+        ExecuteCodeResponse response = execute(language, code, Arrays.asList(
+                inputCase("[1,2,3]\n[1,null,2,3]\n"),
+                inputCase("[]\n[]\n"),
+                inputCase("[7]\n[1,2,3,4,null,null,5,null,null,null,6]\n"),
+                inputCase("[1]\n[1,null,2,null,null]\n")
+        ));
+
+        assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), response.getStatus(),
+                response.getJudgeInfo() == null ? "missing judgeInfo" : response.getJudgeInfo().getMessage());
+        assertEquals(Arrays.asList(
+                "[1,2,3]\n[1,null,2,3]",
+                "[]\n[]",
+                "[7]\n[1,2,3,4,null,null,5,null,null,null,6]",
+                "[1]\n[1,null,2]"
+        ), response.getOutputList());
+    }
+
+    /**
+     * 验证程序返回带环的链表时报运行错误，而不是一直输出到超时。
+     */
+    @Test
+    void reportsListsWithCycles() {
+        String code = "#include <oj/list.hpp>\n"
+                + "int main() { ListNode* a = new ListNode(1); a->next = a; oj::write(a); }\n";
+
+        ExecuteCodeResponse response = execute("cpp", code, Collections.singletonList(inputCase("")));
+
+        assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), response.getStatus());
+        assertTrue(response.getJudgeInfo().getMessage().contains("cycle"), response.getJudgeInfo().getMessage());
+    }
+
+    /**
      * 验证 C++ 可以不写 include，也可以在任何位置 include bits/stdc++.h（都走预编译头）；
      * 预编译头用不上时 -Werror=invalid-pch 会让编译失败。
      */
