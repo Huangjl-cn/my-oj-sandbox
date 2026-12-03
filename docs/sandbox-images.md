@@ -72,7 +72,7 @@ JDK 25 的 AOT 缓存把类的加载、链接结果存下来，下次启动直�
 
 ## Python：预编译的标准库
 
-官方镜像不带标准库的 `.pyc`，容器的根文件系统又是只读的，每次运行都要重新编译用到的模块。镜像构建时用 `compileall` 编好。沙箱不能设置 `PYTHONPYCACHEPREFIX`：设了以后 Python 只去那个目录找 `.pyc`，镜像里的就用不上了。
+官方镜像不带标准库的 `.pyc`，容器的根文件系统又是只读的，每次运行都要重新编译用到的模块。镜像构建时用 `compileall` 编好。容器环境里不能设置 `PYTHONPYCACHEPREFIX`：设了以后 Python 只去那个目录找 `.pyc`，镜像里的就用不上了。只有检查语法的命令单独设它（`env PYTHONPYCACHEPREFIX=/tmp/python-cache python -m py_compile main.py`）：否则 `main.py` 的 `.pyc` 会以 root 身份写进工作目录的 `__pycache__`，沙箱服务的账号删不掉，每次请求都留下一个工作目录。
 
 ## Go：编译缓存
 

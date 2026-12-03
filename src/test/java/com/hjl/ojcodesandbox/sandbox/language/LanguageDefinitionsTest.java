@@ -57,10 +57,14 @@ class LanguageDefinitionsTest {
     }
 
     @Test
-    void pythonDoesNotRedirectThePycCache() {
+    void pythonRunsWithThePrecompiledLibraryAndCompilesOutsideTheWorkingDirectory() {
+        // 运行时不能改 .pyc 的位置，否则用不上镜像里预编译的标准库
         for (String variable : DockerPythonCodeSandbox.definition().getEnvironment()) {
             assertFalse(variable.startsWith("PYTHONPYCACHEPREFIX="), variable);
         }
+        // 检查语法时 .pyc 写到 /tmp：写进工作目录的 __pycache__ 归 root，沙箱服务删不掉
+        List<String> compile = Arrays.asList(DockerPythonCodeSandbox.definition().getCompileCommand());
+        assertTrue(compile.contains("PYTHONPYCACHEPREFIX=/tmp/python-cache"));
     }
 
     @Test
