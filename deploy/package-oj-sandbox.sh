@@ -103,16 +103,14 @@ main() {
     STAGING_DIRECTORY="$(mktemp -d)"
     BUNDLE_DIRECTORY="${STAGING_DIRECTORY}/oj-sandbox"
     install -d -m 0755 "${BUNDLE_DIRECTORY}/runtime/java8"
-    install -d -m 0755 "${BUNDLE_DIRECTORY}/docker/java-gson"
-    install -d -m 0755 "${BUNDLE_DIRECTORY}/docker/cpp-nlohmann-json"
     install -m 0644 "${APPLICATION_JAR}" "${BUNDLE_DIRECTORY}/$(basename -- "${APPLICATION_JAR}")"
     install -m 0755 "${SCRIPT_DIRECTORY}/install-oj-sandbox.sh" "${BUNDLE_DIRECTORY}/install.sh"
     install -m 0755 "${SCRIPT_DIRECTORY}/prepare-sandbox-images.sh" \
         "${BUNDLE_DIRECTORY}/prepare-sandbox-images.sh"
-    install -m 0644 "${SCRIPT_DIRECTORY}/docker/java-gson/Dockerfile" \
-        "${BUNDLE_DIRECTORY}/docker/java-gson/Dockerfile"
-    install -m 0644 "${SCRIPT_DIRECTORY}/docker/cpp-nlohmann-json/Dockerfile" \
-        "${BUNDLE_DIRECTORY}/docker/cpp-nlohmann-json/Dockerfile"
+    # 镜像的构建目录整个带上（Dockerfile、C++ 读写库的源码、Java 的 AOT 训练程序、Go 缓存预热程序）
+    cp -R -- "${SCRIPT_DIRECTORY}/docker" "${BUNDLE_DIRECTORY}/docker"
+    find "${BUNDLE_DIRECTORY}/docker" -type d -exec chmod 0755 {} +
+    find "${BUNDLE_DIRECTORY}/docker" -type f -exec chmod 0644 {} +
     log "Building oj-runner"
     bash "${REPOSITORY_DIRECTORY}/runner/build.sh"
     install -d -m 0755 "${BUNDLE_DIRECTORY}/runner"

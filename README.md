@@ -48,13 +48,13 @@ flowchart LR
 
 | 语言 | 镜像 | 编译 | 运行 |
 |------|------|------|------|
-| Java | `oj-code-sandbox/eclipse-temurin-gson:25-jdk-alpine-2.14.0`（本地构建） | `javac` | `java -cp` |
-| C++ | `oj-code-sandbox/gcc-nlohmann-json:15-3.12.0`（本地构建） | `g++ -O2 -std=c++17` | `./main` |
+| Java | `oj-code-sandbox/java:temurin25-r1`（本地构建） | `javac`（AOT 缓存） | `java`（AOT 缓存） |
+| C++ | `oj-code-sandbox/cpp:gcc15-r1`（本地构建） | `g++ -O2 -std=c++17`（预编译头、判题读写库） | `./main` |
 | Go | `golang:1.25-alpine` | `go build` | `./main` |
-| Python | `python:3.14-alpine` | `py_compile` | `python` |
+| Python | `oj-code-sandbox/python:3.14-r1`（本地构建） | `py_compile` | `python` |
 | JavaScript | `node:24-alpine` | `node --check` | `node` |
 
-Java 和 C++ 镜像内置 JSON 库（Gson、nlohmann/json），Dockerfile 在 `deploy/docker/`，不在 Docker Hub 上。Go 使用 `oj-gocache` named volume 持久化构建缓存，跨提交复用标准库构建产物。版本固定方式见 [沙箱 Docker 镜像准备](./docs/json-dependency-images.md)。
+C++ 镜像带判题读写库（`oj::read` / `oj::write`，JSON 的解析和生成预先编译好）、`bits/stdc++.h` 的预编译头和 nlohmann/json；Java 镜像带 Gson 和 JVM、javac 的 AOT 缓存；Python 镜像的标准库预先编译成 `.pyc`。Dockerfile 在 `deploy/docker/`，不在 Docker Hub 上。Go 使用 `oj-gocache` named volume 持久化构建缓存，部署时预热。同一时间最多编译 2 份代码。详见 [沙箱 Docker 镜像](./docs/sandbox-images.md)。
 
 ## 快速开始
 
@@ -65,7 +65,7 @@ Java 和 C++ 镜像内置 JSON 库（Gson、nlohmann/json），Dockerfile 在 `d
 - **JDK 8**（不能用 JDK 21 及以上：pom 固定的 Lombok 1.18.28 不支持）、Maven 3.6+。
 
 ```bash
-# 1. 准备五种语言的镜像（首次执行；本地构建 Java、C++ 镜像，按固定 digest 拉取其余三个，已存在的会跳过）
+# 1. 准备五种语言的镜像（首次执行；本地构建 C++、Java、Python 镜像，按固定 digest 拉取 Go 和 Node.js，已存在的会跳过）
 bash deploy/prepare-sandbox-images.sh
 
 # 2. 启动服务（自动激活 dev profile，监听 127.0.0.1:8100）
@@ -118,7 +118,7 @@ RUN_DOCKER_TESTS=true mvn test -Dtest=DockerSandboxIntegrationTest
 服务以 systemd 服务运行在宿主机上（`SPRING_PROFILES_ACTIVE=prod`），通过本机 Docker 执行用户代码。部署分三步：
 
 ```bash
-# 1. 在 Linux x86_64 打包机上（WSL2 也可以）生成离线部署包 deploy/oj-sandbox/（含 jar、Java 8 运行时、安装脚本和 Dockerfile）
+# 1. 在 Linux x86_64 打包机上（WSL2 也可以）生成离线部署包 deploy/oj-sandbox/（含 jar、Java 8 运行时、安装脚本和镜像的构建目录）
 bash deploy/package-oj-sandbox.sh
 
 # 2. 上传到服务器的 my-oj 目录
@@ -147,7 +147,7 @@ src/main/java/com/hjl/ojcodesandbox/
 ├── model/               # 请求/响应/枚举（ExecuteCodeRequest 等）
 └── OjCodeSandboxApplication.java
 deploy/
-├── docker/              # Java、C++ 镜像的 Dockerfile
+├── docker/              # 镜像的构建目录：cpp（含判题读写库）、java（含 AOT 训练程序）、python、go（缓存预热程序）
 ├── package-oj-sandbox.sh       # 生成离线部署包
 ├── prepare-sandbox-images.sh   # 准备五种语言镜像（开发机和服务器通用）
 └── install-oj-sandbox.sh       # 服务器安装脚本（打包后为 install.sh）
@@ -156,7 +156,7 @@ deploy/
 ## 更多文档
 
 - [服务端部署手册](./docs/server-deployment.md)
-- [沙箱 Docker 镜像准备](./docs/json-dependency-images.md)（固定版本、digest、更新时要同步修改的位置）
+- [沙箱 Docker 镜像](./docs/sandbox-images.md)（镜像里有什么、C++ 读写库怎么加类型、固定版本、更新时要同步修改的位置）
 - [错误诊断清洗逻辑](./docs/diagnostic-sanitizer-logic.md)
 - [oj-runner：用例的执行和计量](./docs/oj-runner.md)
 - [开发约定](./AGENTS.md)

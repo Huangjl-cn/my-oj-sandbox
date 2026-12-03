@@ -10,19 +10,28 @@ import org.springframework.stereotype.Component;
 @Component
 public class DockerJavaScriptCodeSandbox extends AbstractDockerCodeSandbox {
 
+    public static final String IMAGE = "node:24-alpine";
+
     /**
      * 创建 JavaScript Docker 沙箱。
      *
      * @param executionEngine Docker 执行引擎
      */
     public DockerJavaScriptCodeSandbox(DockerExecutionEngine executionEngine) {
-        super(executionEngine, new DockerLanguageDefinition(
+        super(executionEngine, definition());
+    }
+
+    /**
+     * JavaScript 的镜像和检查、运行命令
+     */
+    public static DockerLanguageDefinition definition() {
+        return new DockerLanguageDefinition(
                 QuestionSubmitLanguageEnum.JAVASCRIPT,
-                "node:24-alpine",
+                IMAGE,
                 "main.js",
                 new String[]{"node", "--check", "main.js"},
                 new String[]{"node", "main.js"},
                 null
-        ));
+        );
     }
 }

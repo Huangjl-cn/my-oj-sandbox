@@ -14,8 +14,34 @@ FROM gcc:15.3.0-trixie@sha256:486d5379b2d679f18bca957901d628952aa0ebc2d82817047b
 
 ARG NLOHMANN_JSON_VERSION=3.12.0
 
+# 和沙箱编译命令里的一致（DockerCppCodeSandbox）：预编译头只在参数一致时才会被用上
+ARG CXXFLAGS="-O2 -std=c++17"
+# 让 GCC 勤回收内存：编译 nlohmann 这类重的代码时内存峰值低得多，在内存小的服务器上构建镜像也不会卡住
+ARG GGC_FLAGS="--param ggc-min-expand=10 --param ggc-min-heapsize=32768"
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# nlohmann/json：读写库用它实现；以前的代码直接 include 它，也照常能编译
 COPY --from=nlohmann-json-dependency /deps/nlohmann /usr/local/include/nlohmann
 
-LABEL org.opencontainers.image.title="GCC with nlohmann/json" \
-      org.opencontainers.image.description="GCC 15 sandbox image with nlohmann/json headers" \
-      org.opencontainers.image.version="15-nlohmann-json-${NLOHMANN_JSON_VERSION}"
+# 读写库 liboj.a：JSON 的解析和生成只在这里编译一次
+COPY oj/include/oj/core.hpp /opt/oj/include/oj/core.hpp
+COPY oj/io.cpp /tmp/oj/io.cpp
+RUN mkdir -p /opt/oj/lib && \
+    g++ ${CXXFLAGS} ${GGC_FLAGS} -I/opt/oj/include -c /tmp/oj/io.cpp -o /tmp/oj/io.o && \
+    ar rcs /opt/oj/lib/liboj.a /tmp/oj/io.o && \
+    rm -rf /tmp/oj
+
+# bits/stdc++.h 的预编译头：编译命令用 -include 强制带上它，用户代码怎么写 include 都不用再解析标准库
+RUN header="$(echo '#include <bits/stdc++.h>' | g++ ${CXXFLAGS} -x c++ -H -fsyntax-only - 2>&1 | head -n 1 | sed 's/^\. //')" && \
+    test -f "${header}" && \
+    mkdir -p /opt/oj/pch/bits && \
+    cp "${header}" /opt/oj/pch/bits/stdc++.h && \
+    g++ ${CXXFLAGS} ${GGC_FLAGS} -x c++-header /opt/oj/pch/bits/stdc++.h -o /opt/oj/pch/bits/stdc++.h.gch
+
+# 类型和 JSON 的对应关系（头文件）放在最后：以后只改它们时，上面编库和预编译头的层直接用缓存
+COPY oj/include/oj/ /opt/oj/include/oj/
+
+LABEL org.opencontainers.image.title="GCC with the OJ I/O library" \
+      org.opencontainers.image.description="GCC 15 sandbox image: OJ JSON I/O library (liboj.a), precompiled bits/stdc++.h, nlohmann/json headers" \
+      org.opencontainers.image.version="gcc15-r1-nlohmann-json-${NLOHMANN_JSON_VERSION}"

@@ -15,9 +15,11 @@ my-oj/
 │   ├── install.sh
 │   ├── prepare-sandbox-images.sh
 │   ├── SHA256SUMS
-│   ├── docker/
-│   │   ├── java-gson/Dockerfile
-│   │   └── cpp-nlohmann-json/Dockerfile
+│   ├── docker/              # 镜像的构建目录（Dockerfile、C++ 读写库、Java 训练程序、Go 缓存预热程序）
+│   │   ├── cpp/
+│   │   ├── java/
+│   │   ├── python/
+│   │   └── go/
 │   ├── runner/
 │   │   └── oj-runner
 │   └── runtime/
@@ -58,7 +60,7 @@ deploy/oj-sandbox/
 scp -r deploy/oj-sandbox <用户>@<服务器>:/absolute/path/my-oj/
 ```
 
-部署包里的 `install.sh` 由 `deploy/install-oj-sandbox.sh` 复制而来，`prepare-sandbox-images.sh` 和 `docker/` 下的 Dockerfile 也一并打包，都在服务器上执行。
+部署包里的 `install.sh` 由 `deploy/install-oj-sandbox.sh` 复制而来，`prepare-sandbox-images.sh` 和整个 `docker/` 目录也一并打包，都在服务器上执行。
 
 Temurin 发行文件固定为：
 
@@ -84,9 +86,11 @@ sudo bash oj-sandbox/prepare-sandbox-images.sh   # 准备五种语言的镜像�
 sudo bash oj-sandbox/install.sh                  # 安装并启动服务
 ```
 
-`prepare-sandbox-images.sh` 会先检查五个目标镜像；全部已存在时直接成功，不重复构建或下载。只有镜像缺失时，它才使用随部署目录提供的 Dockerfile 构建 Java 和 C++ 镜像，并按固定 digest 拉取 Go、Python 和 Node.js 官方镜像。首次处理缺失镜像需要服务器能访问 Docker Hub、GitHub 和 Maven Central；镜像准备完成后，沙箱处理用户请求时不会联网下载依赖。
+`prepare-sandbox-images.sh` 会先检查五个目标镜像，已存在的不重复构建或下载；缺失的用随部署目录提供的 Dockerfile 构建 C++、Java、Python 镜像（一个一个来），按固定 digest 拉取 Go 和 Node.js 官方镜像。最后预热 Go 的编译缓存。处理缺失镜像需要服务器能访问 Docker Hub、GitHub 和 Maven Central；镜像准备完成后，沙箱处理用户请求时不会联网下载依赖。
 
-镜像的固定版本、digest 和手动命令见 [沙箱 Docker 镜像准备](json-dependency-images.md)。
+在内存小的服务器上构建 C++ 镜像时，编译读写库和预编译头各要十几秒、两百 MB 左右内存（已经用参数压低过），尽量挑访问少的时候。
+
+镜像里有什么、固定的版本和 digest、手动命令见 [沙箱 Docker 镜像](sandbox-images.md)。
 
 `install.sh` 会启动服务并设置开机自启。安装完成后检查：
 
@@ -131,7 +135,7 @@ sudo systemctl stop oj-code-sandbox
 sudo journalctl -u oj-code-sandbox -f
 ```
 
-生产 profile 同时将滚动日志写入 `/var/log/oj-code-sandbox`。
+生产 profile 同时将滚动日志写入 `/var/log/oj-code-sandbox`，并且启动时删掉上次异常退出时没删掉的编译、运行容器（按 `oj-code-sandbox` 标签认，只删本服务建的；配置项 `codesandbox.remove-leftover-containers`）。
 
 ## 更新和回滚
 
@@ -142,6 +146,7 @@ sudo journalctl -u oj-code-sandbox -f
 - 开通前要在服务器上运行一次 `sudo bash setup-server.sh --sandbox`（同在 my-oj-backend 仓库）：让部署账号能写 `releases/`、切换 `current`，并且只能用 sudo 执行 `systemctl restart oj-code-sandbox` 这一条命令；再给沙箱仓库生成一把自己的部署钥匙，服务器上限定它只能部署、回滚沙箱（`deploy.sh --only sandbox`）。
 - 沙箱仓库的 Settings → Environments 里建 `production` 环境，填上 `setup-server.sh --sandbox` 打印的 `DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_KNOWN_HOSTS`、`DEPLOY_SSH_KEY`。
 - 手动重新执行 `install.sh` 会把 `/opt/oj-code-sandbox` 的权限改回只有 root 能写，之后要再运行一次 `setup-server.sh --sandbox`。
+- **镜像名称变了的版本**（升级语言版本，或改了 `deploy/docker/` 下的内容），`deploy.sh` 只换 jar、不构建镜像，所以要在批准部署之前，先在服务器上用新版本的 `deploy/` 目录（或 CI 产出的部署包）执行一次 `sudo bash prepare-sandbox-images.sh`。新旧镜像名称不同，可以并存，旧版本沙箱照常运行；新版本部署通过后，旧镜像可以删掉（`docker image rm <旧镜像>`）。
 
 回滚：在服务器上执行 `sudo -u deploy /opt/my-oj-deploy/deploy.sh rollback sandbox`，或者手动把 `current` 指回旧版本再重启：
 
@@ -156,4 +161,4 @@ sudo systemctl restart oj-code-sandbox
 
 接口用 ECDSA 请求签名鉴权，沙箱只持有生产公钥（`application-prod.yml`），不持有秘密；轮换密钥需要重新打包部署，步骤见 my-oj-backend 的 `docs/sandbox-auth/README.md`。
 
-沙箱自身不限制并发请求数和用例数量，目前依赖后端的判题并发上限（每个请求都会启动 512MB 内存上限的容器）。正式对公网开放端口前，应先在沙箱侧补上这些限制，并限制来源地址。
+沙箱只限制同时编译的份数（最多 2 份，直接 include nlohmann/json 的 C++ 代码单独编译，见 `CompileSlots`），不限制并发请求数和用例数量，运行阶段依赖后端的判题并发上限（每个请求都会启动 512MB 内存上限的容器）。正式对公网开放端口前，应先在沙箱侧补上这些限制，并限制来源地址。
