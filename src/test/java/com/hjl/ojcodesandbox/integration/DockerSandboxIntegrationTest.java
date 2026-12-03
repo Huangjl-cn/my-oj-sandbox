@@ -491,6 +491,11 @@ class DockerSandboxIntegrationTest {
                     }
                 }
             }
+            try {
+                dockerClient.close();
+            } catch (Exception ignored) {
+                // 测试结束，关不掉也没关系
+            }
         }
     }
 
