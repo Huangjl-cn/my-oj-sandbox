@@ -11,6 +11,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Capability;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.core.DockerClientBuilder;
@@ -28,6 +29,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.system.ApplicationHome;
 import org.springframework.stereotype.Component;
 
+import javax.annotation.PostConstruct;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -79,9 +81,24 @@ public class DockerExecutionEngine {
     private static final long PID_LIMIT = 64L;
 
     /**
-     * 编译超时：受调用方 60s 总预算约束（需给运行阶段留出空间），因此不能超过 30s。
+     * 编译超时，从拿到编译名额后算起。后端的调用超时要大于「排队等名额的上限 + 编译超时 + 用例数 × (墙钟上限 + 1 秒)」
      */
     private static final long COMPILE_TIMEOUT_MILLIS = 30_000L;
+
+    /**
+     * 等编译名额最多等这么久（见 CompileSlots）；等不到按系统错误返回，用户重新提交即可
+     */
+    static final long COMPILE_QUEUE_TIMEOUT_MILLIS = 30_000L;
+
+    /**
+     * 等名额超过这么久记一条日志，用来判断名额够不够
+     */
+    private static final long COMPILE_QUEUE_LOG_MILLIS = 1_000L;
+
+    /**
+     * 本服务创建的容器都打上这个标签，启动时按它清理上次异常退出时没删掉的容器
+     */
+    static final String CONTAINER_LABEL = "oj-code-sandbox";
 
     /**
      * 命令的输出流结束后，Docker 记下退出码可能还要一会儿（容器里刚有进程被 OOM 杀掉时更明显），最多等这么久
@@ -123,6 +140,14 @@ public class DockerExecutionEngine {
     private String runnerPath;
 
     /**
+     * 启动时删掉带本服务标签的容器（生产开启）。同一台机器上只能有一个沙箱实例开着它
+     */
+    @Value("${codesandbox.remove-leftover-containers:false}")
+    private boolean removeLeftoverContainersOnStart;
+
+    private final CompileSlots compileSlots = new CompileSlots();
+
+    /**
      * 为一次请求编译一次代码，再按输入顺序运行全部用例。
      *
      * @param request            代码执行请求
@@ -144,8 +169,30 @@ public class DockerExecutionEngine {
                     AccessMode.rw, COMPILE_CPU_LIMIT, null);
             dockerClient.startContainerCmd(compileContainerId).exec();
 
-            DockerCommandResult compileResult = executeCommand(dockerClient, compileContainerId,
-                    languageDefinition.getCompileCommand(), null, COMPILE_TIMEOUT_MILLIS, OUTPUT_LIMIT_BYTES);
+            int permits = CompileSlots.permitsFor(languageDefinition.getLanguage(), request.getCode());
+            long queuedAt = System.nanoTime();
+            if (!compileSlots.acquire(permits, COMPILE_QUEUE_TIMEOUT_MILLIS)) {
+                log.warn("No compile slot within {} ms, language={}, permits={}", COMPILE_QUEUE_TIMEOUT_MILLIS,
+                        languageDefinition.getLanguage().getValue(), permits);
+                return systemFailure(new ArrayList<>(), "Too many compilations in progress, please try again later");
+            }
+            DockerCommandResult compileResult;
+            try {
+                long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - queuedAt);
+                if (waitedMillis >= COMPILE_QUEUE_LOG_MILLIS) {
+                    log.info("Waited {} ms for a compile slot, language={}, permits={}", waitedMillis,
+                            languageDefinition.getLanguage().getValue(), permits);
+                }
+                compileResult = executeCommand(dockerClient, compileContainerId,
+                        languageDefinition.getCompileCommand(), null, COMPILE_TIMEOUT_MILLIS, OUTPUT_LIMIT_BYTES);
+                if (compileResult.isTimedOut()) {
+                    // 超时的编译进程可能还在跑：删掉容器、内存释放了再让出名额
+                    removeContainer(dockerClient, compileContainerId);
+                    compileContainerId = null;
+                }
+            } finally {
+                compileSlots.release(permits);
+            }
             if (compileResult.isTimedOut()) {
                 return compileFailure("Compilation timed out after " + COMPILE_TIMEOUT_MILLIS + " ms",
                         languageDefinition, compileResult.getTimeMillis());
@@ -193,6 +240,46 @@ public class DockerExecutionEngine {
             closeDockerClient(dockerClient);
             deleteWorkingDirectory(sourceFile);
         }
+    }
+
+    /**
+     * 启动时清理：服务在请求处理中途被杀掉（重启、部署）时，编译或运行容器会留下来一直占着资源。
+     */
+    @PostConstruct
+    void removeLeftoversOnStart() {
+        if (removeLeftoverContainersOnStart) {
+            removeLeftoverContainers();
+        }
+    }
+
+    /**
+     * 删掉所有带本服务标签的容器（包括已停止的）
+     *
+     * @return 删掉的个数
+     */
+    public int removeLeftoverContainers() {
+        DockerClient dockerClient = null;
+        int removed = 0;
+        try {
+            dockerClient = createDockerClient();
+            List<Container> containers = dockerClient.listContainersCmd()
+                    .withShowAll(true)
+                    .withLabelFilter(Collections.singletonList(CONTAINER_LABEL))
+                    .exec();
+            for (Container container : containers) {
+                if (removeContainer(dockerClient, container.getId())) {
+                    removed++;
+                }
+            }
+            if (removed > 0) {
+                log.warn("Removed {} leftover sandbox containers", removed);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to remove leftover sandbox containers", e);
+        } finally {
+            closeDockerClient(dockerClient);
+        }
+        return removed;
     }
 
     /**
@@ -464,6 +551,7 @@ public class DockerExecutionEngine {
         hostConfig.withBinds(binds);
 
         CreateContainerResponse response = dockerClient.createContainerCmd(languageDefinition.getImage())
+                .withLabels(Collections.singletonMap(CONTAINER_LABEL, "true"))
                 .withHostConfig(hostConfig)
                 .withNetworkDisabled(true)
                 .withWorkingDir(CONTAINER_WORK_DIR)
@@ -586,14 +674,16 @@ public class DockerExecutionEngine {
         return outputStream.toString(StandardCharsets.UTF_8.name());
     }
 
-    private void removeContainer(DockerClient dockerClient, String containerId) {
+    private boolean removeContainer(DockerClient dockerClient, String containerId) {
         if (dockerClient == null || containerId == null) {
-            return;
+            return false;
         }
         try {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+            return true;
         } catch (Exception e) {
             log.warn("Failed to remove Docker container: {}", containerId, e);
+            return false;
         }
     }
 
