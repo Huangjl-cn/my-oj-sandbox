@@ -25,10 +25,16 @@ import org.springframework.http.*;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -231,6 +237,38 @@ class DockerSandboxIntegrationTest {
         assertNotNull(response.getJudgeInfo());
         assertTrue(response.getJudgeInfo().getMemory() >= 0L);
         assertTrue(response.getJudgeInfo().getTime() >= 0L);
+    }
+
+    /**
+     * 验证每种语言执行完都删掉了自己的工作目录：编译容器里以 root 写出的目录（例如 Python 的 __pycache__），
+     * 沙箱服务的账号删不掉，会一直留在 tmpCode 下。
+     */
+    @Test
+    void leavesNoWorkingDirectoryBehind() throws IOException {
+        Path root = Paths.get(System.getProperty("user.dir"), "tmpCode");
+        Set<String> before = listNames(root);
+
+        successfulPrograms().forEach(program -> {
+            Object[] arguments = program.get();
+            ExecuteCodeResponse response = execute((String) arguments[0], (String) arguments[1],
+                    Collections.singletonList(inputCase("1\n2\n")));
+            assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), response.getStatus(), (String) arguments[0]);
+        });
+
+        Set<String> after = listNames(root);
+        after.removeAll(before);
+        assertTrue(after.isEmpty(), "working directories left behind: " + after);
+    }
+
+    private static Set<String> listNames(Path directory) throws IOException {
+        Set<String> names = new HashSet<>();
+        if (!Files.isDirectory(directory)) {
+            return names;
+        }
+        try (Stream<Path> children = Files.list(directory)) {
+            children.forEach(child -> names.add(child.getFileName().toString()));
+        }
+        return names;
     }
 
     /**
