@@ -162,4 +162,4 @@ sudo systemctl restart oj-code-sandbox
 
 接口用 ECDSA 请求签名鉴权，沙箱只持有生产公钥（`application-prod.yml`），不持有秘密；轮换密钥需要重新打包部署，步骤见 my-oj-backend 的 `docs/sandbox-auth/README.md`。
 
-沙箱只限制同时编译的份数（最多 2 份，直接 include nlohmann/json 的 C++ 代码单独编译，见 `CompileSlots`），不限制并发请求数和用例数量，运行阶段依赖后端的判题并发上限（每个请求都会启动 512MB 内存上限的容器）。正式对公网开放端口前，应先在沙箱侧补上这些限制，并限制来源地址。
+沙箱只限制同时编译的份数（最多 2 份，直接 include nlohmann/json 的 C++ 代码单独编译，见 `CompileSlots`），不限制并发请求数和用例数量，运行阶段依赖后端的判题并发上限（每个请求的运行容器最多 256MB 内存）。正式对公网开放端口前，应先在沙箱侧补上这些限制，并限制来源地址。

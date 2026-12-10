@@ -42,7 +42,7 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - `application-dev.yml`：内置**开发专用**公钥（key-id `sandbox-key-dev-2026`，对应私钥已公开，与 my-oj-backend 的 dev 私钥配对），默认只监听 127.0.0.1（`SERVER_ADDRESS` 可覆盖）。
 - `application-prod.yml`：生产公钥（key-id `sandbox-key-prod-2026`）。公钥不是秘密，可以入库；轮换需要重新打包部署。
 - 服务器上由 systemd 环境文件设置 `SPRING_PROFILES_ACTIVE=prod`（见 `deploy/install-oj-sandbox.sh`）。
-- 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。
+- 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。运行容器的内存上限来自请求的 `memoryLimit`（KB，不传 256MB，夹在 64MB 到 256MB 之间），编译容器固定 512MB；两种容器的 `oom_score_adj` 都是 1000，机器内存不够时内核先杀它们。Java 运行时的堆上限是容器内存的 60%（`-XX:MaxRAMPercentage`）。
 - 同一时间最多编译 2 份代码（`CompileSlots`，直接 include nlohmann/json 的 C++ 代码占满 2 份），等名额最多 30 秒，等不到返回系统错误。后端的调用超时必须大于“等名额上限 + 编译超时 + 用例数 × (墙钟上限 + 1 秒)”。
 - 生产 profile 启动时删掉带 `oj-code-sandbox` 标签的容器（上次异常退出时留下的，`codesandbox.remove-leftover-containers`）；本机开发和测试不开。
 - `codesandbox.runner-path`（环境变量 `CODESANDBOX_RUNNER_PATH`）：宿主机上 oj-runner 的路径。留空时先找 jar 所在目录的 `runner/oj-runner`（部署包的布局），再找工作目录下的 `runner/build/oj-runner`。
