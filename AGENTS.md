@@ -68,6 +68,8 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 
 - 仓库里只允许出现开发专用的凭据，并注释标明；沙箱本身只持有公钥。
 - 不提交机器相关的 Docker 地址；不通过未加密的 TCP 端口暴露 Docker daemon。
+- 验签（`SandboxAuthFilter`）先查请求头（缺头、key-id 不对、时间戳过期直接 401），再读请求体：最多 40MB（`MAX_BODY_BYTES`，超了 413），有 Content-Length 时按长度一次读完；摘要按收到的原始字节算。没签名的人发不出能读进内存的请求。
+- 大的数据不多复制：交给 `@RequestBody` 的请求体读完就放掉；用例写进文件后清掉请求里的输入；runner 的输出在字节上逐行流式解析，base64 直接解成字节（`RunnerOutputParser`）。沙箱的堆只有 192MB，Java 8 的字符串是字节数的两倍。
 - 进程执行、挂载、网络和资源限制的改动都属于安全敏感改动，需要说明影响并补测试。
 
 ## 提交与合并请求

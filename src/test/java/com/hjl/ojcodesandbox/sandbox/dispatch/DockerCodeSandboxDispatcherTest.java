@@ -90,4 +90,20 @@ class DockerCodeSandboxDispatcherTest {
         assertEquals(ExecuteStatusEnum.SYSTEM_ERROR.getValue(), response.getStatus());
         assertEquals("System Error\nTime limit must be positive", response.getJudgeInfo().getMessage());
     }
+
+    @Test
+    void rejectsNonPositiveMemoryLimit() {
+        DockerCodeSandboxDispatcher dispatcher = new DockerCodeSandboxDispatcher(mock(CodeSandboxRegistry.class));
+        ExecuteCodeRequest request = ExecuteCodeRequest.builder()
+                .language("python")
+                .code("print(1)")
+                .memoryLimit(-1L)
+                .cases(Collections.singletonList(ExecuteCaseRequest.builder().input("").build()))
+                .build();
+
+        ExecuteCodeResponse response = dispatcher.executeCode(request);
+
+        assertEquals(ExecuteStatusEnum.SYSTEM_ERROR.getValue(), response.getStatus());
+        assertEquals("System Error\nMemory limit must be positive", response.getJudgeInfo().getMessage());
+    }
 }

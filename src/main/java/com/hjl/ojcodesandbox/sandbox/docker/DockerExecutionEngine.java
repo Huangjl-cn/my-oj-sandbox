@@ -372,7 +372,7 @@ public class DockerExecutionEngine {
         }
         List<RunnerCaseResult> results;
         try {
-            results = RunnerOutputParser.parse(runnerResult.getStandardOutput());
+            results = RunnerOutputParser.parse(runnerResult.getStandardOutputBytes());
         } catch (IllegalArgumentException e) {
             return systemFailure(new ArrayList<>(), e.getMessage());
         }
@@ -489,6 +489,8 @@ public class DockerExecutionEngine {
 
     /**
      * 每个用例写成 .cases/&lt;i&gt;.in；有追加参数时再写 .cases/&lt;i&gt;.args（每个参数后跟一个 \0）。
+     * 写进文件以后请求里的输入就用不着了，清掉：用例输入最多十几 MB（Java 8 的字符串还要翻倍），
+     * 运行阶段可能要几十秒，不能一直占着堆。
      */
     private void writeCases(File workingDirectory, List<ExecuteCaseRequest> cases) throws IOException {
         Path caseDirectory = workingDirectory.toPath().resolve(CASE_DIR_NAME);
@@ -510,6 +512,8 @@ public class DockerExecutionEngine {
                 Files.write(argsFile, joined.toString().getBytes(StandardCharsets.UTF_8));
                 makeReadable(argsFile, "rw-r--r--");
             }
+            executeCase.setInput(null);
+            executeCase.setArgs(null);
         }
     }
 
@@ -638,10 +642,10 @@ public class DockerExecutionEngine {
         long timeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
         boolean truncated = stdout.isTruncated() || stderr.isTruncated();
         if (!completed) {
-            return new DockerCommandResult(null, toUtf8(stdout), toUtf8(stderr), timeMillis, true, truncated);
+            return new DockerCommandResult(null, stdout.toByteArray(), toUtf8(stderr), timeMillis, true, truncated);
         }
         Long exitCode = waitForExitCode(dockerClient, exec.getId());
-        return new DockerCommandResult(exitCode, toUtf8(stdout), toUtf8(stderr), timeMillis, false, truncated);
+        return new DockerCommandResult(exitCode, stdout.toByteArray(), toUtf8(stderr), timeMillis, false, truncated);
     }
 
     /**

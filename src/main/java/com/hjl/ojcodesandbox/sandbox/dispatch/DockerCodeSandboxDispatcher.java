@@ -56,6 +56,9 @@ public class DockerCodeSandboxDispatcher implements CodeSandbox {
         if (executeCodeRequest.getTimeLimit() != null && executeCodeRequest.getTimeLimit() <= 0L) {
             return SandboxResponseFactory.systemError("Time limit must be positive");
         }
+        if (executeCodeRequest.getMemoryLimit() != null && executeCodeRequest.getMemoryLimit() <= 0L) {
+            return SandboxResponseFactory.systemError("Memory limit must be positive");
+        }
         if (executeCodeRequest.getCode() == null) {
             return SandboxResponseFactory.systemError("Source code is required");
         }
