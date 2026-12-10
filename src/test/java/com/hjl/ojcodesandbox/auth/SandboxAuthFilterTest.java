@@ -195,6 +195,96 @@ class SandboxAuthFilterTest {
     /**
      * 构造带完整签名头的请求，签名协议与后端 SandboxAuthSigner 一致。
      */
+    @Test
+    void testOversizedBodyRejectedByContentLength() throws Exception {
+        MockHttpServletRequest request = withContentLength(
+                buildSignedRequest(REQUEST_BODY, System.currentTimeMillis(), "nonce-big-" + System.nanoTime()),
+                SandboxAuthFilter.MAX_BODY_BYTES + 1L);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertEquals(413, response.getStatus());
+        assertNull(chain.getRequest());
+    }
+
+    @Test
+    void testOversizedBodyWithoutContentLengthRejected() throws Exception {
+        MockHttpServletRequest request = withContentLength(
+                buildSignedRequest(REQUEST_BODY, System.currentTimeMillis(), "nonce-chunked-" + System.nanoTime()), -1L);
+        request.setContent(new byte[SandboxAuthFilter.MAX_BODY_BYTES + 1]);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertEquals(413, response.getStatus());
+        assertNull(chain.getRequest());
+    }
+
+    @Test
+    void testHeadersAreCheckedBeforeTheBodyIsRead() throws Exception {
+        // 没签名的大请求：读请求体之前就按缺请求头拒掉，不会读进内存
+        MockHttpServletRequest request = withContentLength(
+                new MockHttpServletRequest("POST", "/executeCode"), SandboxAuthFilter.MAX_BODY_BYTES + 1L);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, new MockFilterChain());
+
+        assertEquals(401, response.getStatus());
+    }
+
+    @Test
+    void testSignatureCoversTheRawBytes() throws Exception {
+        // 不是合法 UTF-8 的字节：以前先转成字符串再转回字节，算出来的摘要和对方签的不一样
+        byte[] body = {'{', (byte) 0xff, (byte) 0xfe, '}'};
+        long timestamp = System.currentTimeMillis();
+        String nonce = "nonce-raw-" + System.nanoTime();
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/executeCode");
+        request.setContent(body);
+        request.addHeader("X-Sandbox-Key-Id", KEY_ID);
+        request.addHeader("X-Sandbox-Timestamp", String.valueOf(timestamp));
+        request.addHeader("X-Sandbox-Nonce", nonce);
+        request.addHeader("X-Sandbox-Signature", sign(timestamp + "\n" + nonce + "\n" + sha256Hex(body)));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertEquals(200, response.getStatus());
+    }
+
+    @Test
+    void testForwardedBodyIsHandedOverOnce() throws Exception {
+        MockHttpServletRequest request = buildSignedRequest(REQUEST_BODY, System.currentTimeMillis(),
+                "nonce-once-" + System.nanoTime());
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(request, new MockHttpServletResponse(), chain);
+
+        javax.servlet.ServletInputStream stream = chain.getRequest().getInputStream();
+        byte[] buffer = new byte[REQUEST_BODY.getBytes(StandardCharsets.UTF_8).length + 16];
+        int read = stream.read(buffer, 0, buffer.length);
+        assertEquals(REQUEST_BODY, new String(buffer, 0, read, StandardCharsets.UTF_8));
+        assertEquals(-1, stream.read(buffer, 0, buffer.length));
+        assertTrue(stream.isFinished());
+        // 和真的请求一样只能读一次：再取还是同一个流，读完就放掉了请求体
+        assertSame(stream, chain.getRequest().getInputStream());
+        assertEquals(0, stream.available());
+    }
+
+    private static MockHttpServletRequest withContentLength(MockHttpServletRequest source, long contentLength) {
+        MockHttpServletRequest request = new MockHttpServletRequest(source.getMethod(), source.getRequestURI()) {
+            @Override
+            public long getContentLengthLong() {
+                return contentLength;
+            }
+        };
+        java.util.Collections.list(source.getHeaderNames()).forEach(name -> request.addHeader(name, source.getHeader(name)));
+        request.setContent(new byte[]{'{', '}'});
+        return request;
+    }
+
     private MockHttpServletRequest buildSignedRequest(String body, long timestamp, String nonce)
             throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/executeCode");
@@ -225,8 +315,11 @@ class SandboxAuthFilterTest {
     }
 
     private static String sha256Hex(String content) throws Exception {
-        byte[] hash = MessageDigest.getInstance("SHA-256")
-                .digest(content.getBytes(StandardCharsets.UTF_8));
+        return sha256Hex(content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sha256Hex(byte[] content) throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(content);
         StringBuilder builder = new StringBuilder(hash.length * 2);
         for (byte b : hash) {
             builder.append(Character.forDigit((b >> 4) & 0xF, 16))

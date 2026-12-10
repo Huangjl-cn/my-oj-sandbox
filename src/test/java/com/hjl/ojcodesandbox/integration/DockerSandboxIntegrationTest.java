@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -784,6 +785,81 @@ class DockerSandboxIntegrationTest {
     }
 
     /**
+     * 验证运行容器的内存上限按请求的 memoryLimit 设：同一个程序给 64MB 判内存超限、给 256MB 正常；不传时是 256MB。
+     */
+    @Test
+    void enforcesTheRequestedMemoryLimit() {
+        String code = "data = b'x' * (int(input()) * 1024 * 1024)\n"
+                + "print(len(data), end='')";
+
+        ExecuteCodeResponse tight = execute("python", code, Collections.singletonList(inputCase("100\n")),
+                null, 64L * 1024L);
+        assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), tight.getStatus());
+        assertTrue(tight.getJudgeInfo().getMessage()
+                        .startsWith("Memory Limit Exceeded\nKilled after using up the 64 MB memory limit"),
+                tight.getJudgeInfo().getMessage());
+
+        ExecuteCodeResponse enough = execute("python", code, Collections.singletonList(inputCase("100\n")),
+                null, 256L * 1024L);
+        assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), enough.getStatus(), enough.getJudgeInfo().getMessage());
+        assertEquals(Collections.singletonList("104857600"), enough.getOutputList());
+
+        ExecuteCodeResponse byDefault = execute("python", code, Collections.singletonList(inputCase("300\n")));
+        assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), byDefault.getStatus());
+        assertTrue(byDefault.getJudgeInfo().getMessage()
+                        .startsWith("Memory Limit Exceeded\nKilled after using up the 256 MB memory limit"),
+                byDefault.getJudgeInfo().getMessage());
+    }
+
+    /**
+     * 验证两个吃满内存的程序同时跑时都只判内存超限，沙箱照常接着判别的提交。跑几轮：判错（比如 runner 自己被杀）往往是偶发的。
+     */
+    @Test
+    void memoryHungryProgramsRunningTogetherOnlyFailThemselves() throws Exception {
+        String hog = "chunks = []\n"
+                + "while True:\n"
+                + "    chunks.append(b'x' * (16 * 1024 * 1024))";
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 3; round++) {
+                List<Future<ExecuteCodeResponse>> runs = new ArrayList<>();
+                for (int i = 0; i < 2; i++) {
+                    runs.add(pool.submit(() -> execute("python", hog, Collections.singletonList(inputCase("")))));
+                }
+                for (Future<ExecuteCodeResponse> run : runs) {
+                    ExecuteCodeResponse response = run.get(120, TimeUnit.SECONDS);
+                    String message = "round " + round + ": " + response.getJudgeInfo().getMessage();
+                    assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), response.getStatus(), message);
+                    assertTrue(response.getJudgeInfo().getMessage().startsWith("Memory Limit Exceeded"), message);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        ExecuteCodeResponse next = execute("python", "print('ok', end='')", Collections.singletonList(inputCase("")));
+        assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), next.getStatus());
+        assertEquals(Collections.singletonList("ok"), next.getOutputList());
+    }
+
+    /**
+     * 验证 Java 程序按容器内存的 60% 用堆：256MB 的容器里放得下 80MB 的数组（默认的四分之一只有 64MB 堆）。
+     */
+    @Test
+    void javaUsesMostOfTheContainerForItsHeap() {
+        String code = "public class Main { public static void main(String[] args) { "
+                + "long[] data = new long[10 * 1024 * 1024]; "
+                + "for (int i = 0; i < data.length; i += 512) { data[i] = i; } "
+                + "System.out.print(data.length); } }";
+
+        ExecuteCodeResponse response = execute("java", code, Collections.singletonList(inputCase("")),
+                null, 256L * 1024L);
+
+        assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), response.getStatus(), response.getJudgeInfo().getMessage());
+        assertEquals(Collections.singletonList("10485760"), response.getOutputList());
+    }
+
+    /**
      * 验证编译阶段的高内存占用不会进入运行阶段峰值。
      */
     @Test
@@ -1081,11 +1157,17 @@ class DockerSandboxIntegrationTest {
 
     private ExecuteCodeResponse execute(String language, String code, java.util.List<ExecuteCaseRequest> cases,
                                         Long timeLimit) {
+        return execute(language, code, cases, timeLimit, null);
+    }
+
+    private ExecuteCodeResponse execute(String language, String code, java.util.List<ExecuteCaseRequest> cases,
+                                        Long timeLimit, Long memoryLimit) {
         ExecuteCodeRequest request = ExecuteCodeRequest.builder()
                 .language(language)
                 .code(code)
                 .cases(cases)
                 .timeLimit(timeLimit)
+                .memoryLimit(memoryLimit)
                 .build();
         return post(request);
     }

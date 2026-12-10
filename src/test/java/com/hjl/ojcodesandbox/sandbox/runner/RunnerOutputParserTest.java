@@ -47,7 +47,7 @@ class RunnerOutputParserTest {
 
     @Test
     void returnsNothingForEmptyOutputAndSkipsBlankLines() {
-        assertTrue(RunnerOutputParser.parse(null).isEmpty());
+        assertTrue(RunnerOutputParser.parse((String) null).isEmpty());
         assertTrue(RunnerOutputParser.parse("").isEmpty());
         assertEquals(1, RunnerOutputParser.parse("\n" + line(0, "OK", 0, 0, 1, 1, "x", "") + "\n\n").size());
     }
@@ -58,5 +58,23 @@ class RunnerOutputParserTest {
         assertThrows(IllegalArgumentException.class, () -> RunnerOutputParser.parse("{\"status\":\"OK\"}"));
         assertThrows(IllegalArgumentException.class,
                 () -> RunnerOutputParser.parse(line(0, "WAT", 0, 0, 1, 1, "", "")));
+    }
+
+    @Test
+    void parsesLargeOutputsStraightFromBytes() {
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; i < 200_000; i++) {
+            big.append(i % 10).append(i % 7 == 0 ? "\n" : " ");
+        }
+        String output = "{\"note\":{\"skip\":[1,2]},\"case\":0,\"status\":\"OK\",\"stdout\":\"" + base64(big + "完")
+                + "\",\"stderr\":\"\"}\n" + line(1, "OK", 0, 0, 1, 1, "", "") + "\n";
+
+        List<RunnerCaseResult> results = RunnerOutputParser.parse(output.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(2, results.size());
+        assertEquals(big + "完", results.get(0).getStandardOutput());
+        assertEquals("", results.get(0).getStandardError());
+        assertEquals("", results.get(1).getStandardOutput());
+        assertTrue(RunnerOutputParser.parse((byte[]) null).isEmpty());
     }
 }

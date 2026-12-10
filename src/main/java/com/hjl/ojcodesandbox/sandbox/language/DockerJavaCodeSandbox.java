@@ -35,10 +35,12 @@ public class DockerJavaCodeSandbox extends AbstractDockerCodeSandbox {
 
     /**
      * 运行命令：用缓存；GC 和生成缓存时一致；JVM 自己的日志只写标准错误，不会混进程序的输出。
-     * 运行用户程序时保留 C2，算得多的题只用 C1 会慢好几倍
+     * 运行用户程序时保留 C2，算得多的题只用 C1 会慢好几倍。
+     * 堆上限按容器内存的 60% 算（默认只给四分之一，256MB 的容器只有 64MB 堆）：JVM 自己还要 40MB 左右，
+     * 堆再大的话，堆还没用完容器就被杀掉了，垃圾没来得及回收的程序会被误判内存超限
      */
     static final String[] RUN_COMMAND = {
-            "java", "-XX:AOTCache=/opt/oj/app.aot", "-XX:+UseSerialGC",
+            "java", "-XX:AOTCache=/opt/oj/app.aot", "-XX:+UseSerialGC", "-XX:MaxRAMPercentage=60",
             "-Xlog:disable", "-Xlog:all=warning:stderr",
             "-cp", AOT_CLASSPATH + ":/app", "Main"
     };

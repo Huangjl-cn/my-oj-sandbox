@@ -114,16 +114,19 @@ Java 环境变量只对 `oj-code-sandbox.service` 生效，不修改服务器默
 
 ## 安装参数
 
-默认监听 `0.0.0.0:8100`，JVM 堆大小为 `128m` 到 `512m`。可以在安装时覆盖：
+默认监听 `0.0.0.0:8100`，JVM 堆 `64m` 到 `192m`（SerialGC，元空间最多 128m，堆用光直接退出、由 systemd 重启），`MALLOC_ARENA_MAX=2`，整个服务的内存上限（systemd `MemoryMax`）384M。沙箱、MySQL、后端和用户代码容器在同一台 1.6GB 内存的机器上，这些上限按后端仓库的内存预算定（见 my-oj-backend 的 AGENTS.md「部署」）。可以在安装时覆盖：
 
 ```bash
 sudo \
   SERVER_ADDRESS=0.0.0.0 \
   SERVER_PORT=8100 \
-  JAVA_XMS=128m \
-  JAVA_XMX=512m \
+  JAVA_XMS=64m \
+  JAVA_XMX=192m \
+  MEMORY_MAX=384M \
   bash oj-sandbox/install.sh
 ```
+
+环境文件（`/etc/oj-code-sandbox/oj-code-sandbox.env`）和 systemd 单元只在运行安装脚本时写，自动部署只换版本目录、重启服务；改了这些参数要重新运行安装脚本。
 
 通过安全组或防火墙限制只有 OJ 后端能够访问 `8100` 端口。
 
@@ -162,4 +165,4 @@ sudo systemctl restart oj-code-sandbox
 
 接口用 ECDSA 请求签名鉴权，沙箱只持有生产公钥（`application-prod.yml`），不持有秘密；轮换密钥需要重新打包部署，步骤见 my-oj-backend 的 `docs/sandbox-auth/README.md`。
 
-沙箱只限制同时编译的份数（最多 2 份，直接 include nlohmann/json 的 C++ 代码单独编译，见 `CompileSlots`），不限制并发请求数和用例数量，运行阶段依赖后端的判题并发上限（每个请求都会启动 512MB 内存上限的容器）。正式对公网开放端口前，应先在沙箱侧补上这些限制，并限制来源地址。
+沙箱限制同时编译的份数（最多 2 份，直接 include nlohmann/json 的 C++ 代码单独编译，见 `CompileSlots`）、同时处理的执行请求数（4 个，多出来的返回 503，见 `ExecutionLimitFilter`）和请求体大小（40MB）；验签前只查请求头，请求体读进内存后才验签，而 key-id 是公开的，所以端口只应该让后端访问（安全组、防火墙或监听地址），不要对公网开放。每个请求的运行容器最多 256MB 内存。

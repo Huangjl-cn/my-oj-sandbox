@@ -68,7 +68,32 @@ public class DockerExecutionEngine {
 
     private static final String CONTAINER_RUNNER_PATH = "/oj-runner";
 
-    private static final long MEMORY_LIMIT_BYTES = 512L * 1024L * 1024L;
+    /**
+     * 编译容器的内存上限：编译器是可信的程序，用量受编译超时约束（直接 include nlohmann/json 的 C++ 代码实测峰值 146MB）
+     */
+    private static final long COMPILE_MEMORY_LIMIT_BYTES = 512L * 1024L * 1024L;
+
+    /**
+     * 运行容器的内存上限（KB）：来自请求的 memoryLimit，不传用默认值，夹在最小值和最大值之间。
+     * 沙箱、MySQL 和后端在同一台 1.6GB 内存的机器上，两个运行容器同时吃满也不能把它们挤掉
+     */
+    public static final long DEFAULT_MEMORY_LIMIT_KB = 256L * 1024L;
+
+    public static final long MIN_MEMORY_LIMIT_KB = 64L * 1024L;
+
+    public static final long MAX_MEMORY_LIMIT_KB = 256L * 1024L;
+
+    /**
+     * 编译容器里进程的 oom_score_adj：机器内存不够时内核先杀编译器，保住 MySQL、后端和沙箱自己。
+     */
+    static final int COMPILE_OOM_SCORE_ADJ = 1000;
+
+    /**
+     * 运行容器的 oom_score_adj：Docker 把它用在 1 号进程和 docker exec 起的 runner 上，-1000 是内核不会因为内存不够杀它们。
+     * 用户程序由 runner 设成 1000（调高不需要特权），是容器里唯一会被杀的。用户程序被杀以后内存过一会儿才还回来，
+     * 这期间 runner 再申请内存会再触发一次 OOM：以前 runner 和 1 号进程是 0，内核会杀掉其中一个，结果就丢了（判成系统错误）
+     */
+    static final int RUN_OOM_SCORE_ADJ = -1000;
 
     private static final long CPU_LIMIT = 1_000_000_000L;
 
@@ -166,7 +191,7 @@ public class DockerExecutionEngine {
             File workingDirectory = sourceFile.getParentFile();
             dockerClient = createDockerClient();
             compileContainerId = createContainer(dockerClient, workingDirectory, languageDefinition,
-                    AccessMode.rw, COMPILE_CPU_LIMIT, null);
+                    AccessMode.rw, COMPILE_CPU_LIMIT, COMPILE_MEMORY_LIMIT_BYTES, null);
             dockerClient.startContainerCmd(compileContainerId).exec();
 
             int permits = CompileSlots.permitsFor(languageDefinition.getLanguage(), request.getCode());
@@ -214,8 +239,9 @@ public class DockerExecutionEngine {
             }
             Path runner = resolveRunner();
             writeCases(workingDirectory, cases);
+            long memoryLimitKb = memoryLimitOf(request);
             runContainerId = createContainer(dockerClient, workingDirectory, languageDefinition,
-                    AccessMode.ro, CPU_LIMIT, runner);
+                    AccessMode.ro, CPU_LIMIT, memoryLimitKb * 1024L, runner);
             dockerClient.startContainerCmd(runContainerId).exec();
 
             long timeLimit = timeLimitOf(request);
@@ -223,7 +249,8 @@ public class DockerExecutionEngine {
             DockerCommandResult runnerResult = executeCommand(dockerClient, runContainerId,
                     runnerCommand(languageDefinition, cases.size(), timeLimit, wallLimit), "0:0",
                     cases.size() * (wallLimit + 1_000L) + 5_000L, runnerOutputLimit(cases.size()));
-            return toExecutionResult(runnerResult, cases.size(), timeLimit, wallLimit, languageDefinition);
+            return toExecutionResult(runnerResult, cases.size(), timeLimit, wallLimit, memoryLimitKb,
+                    languageDefinition);
         } catch (NotFoundException e) {
             log.error("Docker resource is unavailable for image={}", languageDefinition.getImage(), e);
             return systemFailure(new ArrayList<>(), "Required Docker image is unavailable: "
@@ -294,6 +321,17 @@ public class DockerExecutionEngine {
     }
 
     /**
+     * 请求里的内存上限（KB），没带时用默认值，夹在 MIN_MEMORY_LIMIT_KB 和 MAX_MEMORY_LIMIT_KB 之间
+     */
+    static long memoryLimitOf(ExecuteCodeRequest request) {
+        Long requested = request.getMemoryLimit();
+        if (requested == null || requested <= 0L) {
+            return DEFAULT_MEMORY_LIMIT_KB;
+        }
+        return Math.max(MIN_MEMORY_LIMIT_KB, Math.min(requested, MAX_MEMORY_LIMIT_KB));
+    }
+
+    /**
      * 墙钟上限：CPU 上限的两倍再加 1 秒，只用来掐断睡眠、死等的程序
      */
     static long wallLimitOf(long timeLimit) {
@@ -333,14 +371,14 @@ public class DockerExecutionEngine {
      * 把 runner 的输出转成执行结果：第一个没通过的用例决定结论，时间和内存取所有用例的最大值。
      */
     static SandboxExecutionResult toExecutionResult(DockerCommandResult runnerResult, int caseCount,
-                                                    long timeLimit, long wallLimit,
+                                                    long timeLimit, long wallLimit, long memoryLimitKb,
                                                     DockerLanguageDefinition languageDefinition) {
         if (runnerResult.isTimedOut()) {
             return systemFailure(new ArrayList<>(), "oj-runner did not finish in time");
         }
         List<RunnerCaseResult> results;
         try {
-            results = RunnerOutputParser.parse(runnerResult.getStandardOutput());
+            results = RunnerOutputParser.parse(runnerResult.getStandardOutputBytes());
         } catch (IllegalArgumentException e) {
             return systemFailure(new ArrayList<>(), e.getMessage());
         }
@@ -370,7 +408,7 @@ public class DockerExecutionEngine {
                 case MLE:
                     outputs.add(result.getStandardOutput());
                     return runtimeFailure(outputs, "Memory Limit Exceeded",
-                            "Killed after using up the " + MEMORY_LIMIT_BYTES / 1024L / 1024L + " MB memory limit",
+                            "Killed after using up the " + memoryLimitKb / 1024L + " MB memory limit",
                             sourceFileName, maxMemoryKb, maxTimeMillis);
                 case OLE:
                     outputs.add(result.getStandardOutput());
@@ -457,6 +495,8 @@ public class DockerExecutionEngine {
 
     /**
      * 每个用例写成 .cases/&lt;i&gt;.in；有追加参数时再写 .cases/&lt;i&gt;.args（每个参数后跟一个 \0）。
+     * 写进文件以后请求里的输入就用不着了，清掉：用例输入最多十几 MB（Java 8 的字符串还要翻倍），
+     * 运行阶段可能要几十秒，不能一直占着堆。
      */
     private void writeCases(File workingDirectory, List<ExecuteCaseRequest> cases) throws IOException {
         Path caseDirectory = workingDirectory.toPath().resolve(CASE_DIR_NAME);
@@ -478,6 +518,8 @@ public class DockerExecutionEngine {
                 Files.write(argsFile, joined.toString().getBytes(StandardCharsets.UTF_8));
                 makeReadable(argsFile, "rw-r--r--");
             }
+            executeCase.setInput(null);
+            executeCase.setArgs(null);
         }
     }
 
@@ -520,17 +562,18 @@ public class DockerExecutionEngine {
      * @param languageDefinition 语言执行定义
      * @param accessMode         工作目录挂载权限
      * @param cpuLimit           容器 CPU 上限（纳秒）；编译容器与运行容器使用不同配额
+     * @param memoryBytes        容器内存上限（字节，不给交换空间）；/tmp 的 tmpfs 也算在里面
      * @param runner             宿主机上的 oj-runner，编译容器传 null
      * @return 容器 ID
      */
     private String createContainer(DockerClient dockerClient, File workingDirectory,
                                    DockerLanguageDefinition languageDefinition, AccessMode accessMode,
-                                   long cpuLimit, Path runner) {
+                                   long cpuLimit, long memoryBytes, Path runner) {
         Map<String, String> tmpfs = new HashMap<>();
         tmpfs.put("/tmp", "rw,nosuid,nodev,size=128m,mode=1777");
         HostConfig hostConfig = HostConfig.newHostConfig()
-                .withMemory(MEMORY_LIMIT_BYTES)
-                .withMemorySwap(MEMORY_LIMIT_BYTES)
+                .withMemory(memoryBytes)
+                .withMemorySwap(memoryBytes)
                 .withNanoCPUs(cpuLimit)
                 .withPidsLimit(PID_LIMIT)
                 .withReadonlyRootfs(true)
@@ -543,6 +586,7 @@ public class DockerExecutionEngine {
             binds.add(new Bind(languageDefinition.getCompileCacheVolumeName(),
                     new Volume(languageDefinition.getCompileCacheVolumePath()), AccessMode.rw));
         }
+        hostConfig.withOomScoreAdj(runner == null ? COMPILE_OOM_SCORE_ADJ : RUN_OOM_SCORE_ADJ);
         if (runner != null) {
             binds.add(new Bind(runner.toString(), new Volume(CONTAINER_RUNNER_PATH), AccessMode.ro));
             hostConfig.withCapDrop(Capability.ALL)
@@ -604,10 +648,10 @@ public class DockerExecutionEngine {
         long timeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
         boolean truncated = stdout.isTruncated() || stderr.isTruncated();
         if (!completed) {
-            return new DockerCommandResult(null, toUtf8(stdout), toUtf8(stderr), timeMillis, true, truncated);
+            return new DockerCommandResult(null, stdout.toByteArray(), toUtf8(stderr), timeMillis, true, truncated);
         }
         Long exitCode = waitForExitCode(dockerClient, exec.getId());
-        return new DockerCommandResult(exitCode, toUtf8(stdout), toUtf8(stderr), timeMillis, false, truncated);
+        return new DockerCommandResult(exitCode, stdout.toByteArray(), toUtf8(stderr), timeMillis, false, truncated);
     }
 
     /**

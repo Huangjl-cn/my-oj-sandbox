@@ -322,6 +322,48 @@ static long read_oom_kills(void) {
     return -1;
 }
 
+/* 读 cgroup 文件里的一个数：读到返回它；文件不存在或内容是 max（不限）返回 -2；暂时读不了（比如内存不够）返回 -1。
+ * 用 open/read 读到栈上，不经过 malloc */
+static long read_cgroup_number(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return errno == ENOENT ? -2 : -1;
+    }
+    char text[64];
+    ssize_t length = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (length <= 0) {
+        return -1;
+    }
+    text[length] = '\0';
+    if (strncmp(text, "max", 3) == 0) {
+        return -2;
+    }
+    return strtol(text, NULL, 10);
+}
+
+/* 用户程序被内核因为内存不够杀掉以后，它占的内存要过一会儿才真正还给容器；这期间 runner 自己再申请内存
+ * （打开文件、写管道、fork）也会碰到容器的上限，再触发一次 OOM。等容器的用量降到上限以下再接着做，最多等 1 秒。
+ * 运行容器的 oom_score_adj 是 -1000，runner 和 1 号进程不会被杀，只是申请会失败，所以要等 */
+static void wait_for_memory_release(void) {
+    long deadline = monotonic_ms() + 1000;
+    for (;;) {
+        long max = read_cgroup_number("/sys/fs/cgroup/memory.max");
+        if (max == -2) {
+            return;
+        }
+        long current = max > 0 ? read_cgroup_number("/sys/fs/cgroup/memory.current") : -1;
+        if (current == -2 || (current >= 0 && current + 8L * 1024 * 1024 <= max)) {
+            return;
+        }
+        if (monotonic_ms() > deadline) {
+            return;
+        }
+        struct timespec pause = {0, 2 * 1000000L};
+        nanosleep(&pause, NULL);
+    }
+}
+
 /* /proc/<pid>/stat 里的 utime + stime，换算成毫秒；读不到返回 -1 */
 static long read_process_cpu_ms(pid_t pid) {
     char path[64];
@@ -527,7 +569,7 @@ static const char *decide_status(const struct options *options, int wait_status,
             return "TLE";
         }
         /* 读不到 OOM 计数时，没人发的 SIGKILL 只可能来自 OOM */
-        if (signal_number == SIGKILL && oom_before < 0) {
+        if (signal_number == SIGKILL && (oom_before < 0 || oom_after < 0)) {
             return "MLE";
         }
         return "RE";
@@ -662,7 +704,15 @@ static int run_case(const struct options *options, int index, size_t *total_outp
     }
 
     kill_leftovers(options, pid);
+    if (WIFSIGNALED(wait_status) && WTERMSIG(wait_status) == SIGKILL) {
+        wait_for_memory_release();
+    }
     long oom_after = read_oom_kills();
+    for (int attempt = 0; oom_after < 0 && oom_before >= 0 && attempt < 50; attempt++) {
+        struct timespec pause = {0, 2 * 1000000L};
+        nanosleep(&pause, NULL);
+        oom_after = read_oom_kills();
+    }
     long cpu_ms = (long) (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000L
             + (long) (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000L;
     long wall_ms = finished - started;

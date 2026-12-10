@@ -40,7 +40,7 @@ class DockerExecutionEngineTest {
     }
 
     private static SandboxExecutionResult convert(DockerCommandResult runnerResult, int caseCount) {
-        return DockerExecutionEngine.toExecutionResult(runnerResult, caseCount, 1000L, 3000L, PYTHON);
+        return DockerExecutionEngine.toExecutionResult(runnerResult, caseCount, 1000L, 3000L, 256L * 1024L, PYTHON);
     }
 
     @Test
@@ -51,6 +51,27 @@ class DockerExecutionEngineTest {
         assertEquals(DockerExecutionEngine.MAX_TIME_LIMIT_MILLIS,
                 DockerExecutionEngine.timeLimitOf(ExecuteCodeRequest.builder().timeLimit(60_000L).build()));
         assertEquals(3000L, DockerExecutionEngine.wallLimitOf(1000L));
+    }
+
+    @Test
+    void usesTheRequestedMemoryLimitWithinBounds() {
+        assertEquals(256L * 1024L, DockerExecutionEngine.memoryLimitOf(new ExecuteCodeRequest()));
+        assertEquals(256L * 1024L, DockerExecutionEngine.memoryLimitOf(ExecuteCodeRequest.builder().memoryLimit(0L).build()));
+        assertEquals(100L * 1024L,
+                DockerExecutionEngine.memoryLimitOf(ExecuteCodeRequest.builder().memoryLimit(100L * 1024L).build()));
+        assertEquals(DockerExecutionEngine.MAX_MEMORY_LIMIT_KB,
+                DockerExecutionEngine.memoryLimitOf(ExecuteCodeRequest.builder().memoryLimit(1024L * 1024L).build()));
+        assertEquals(DockerExecutionEngine.MIN_MEMORY_LIMIT_KB,
+                DockerExecutionEngine.memoryLimitOf(ExecuteCodeRequest.builder().memoryLimit(1024L).build()));
+    }
+
+    @Test
+    void namesTheRunContainersMemoryLimitWhenTheProgramIsKilled() {
+        SandboxExecutionResult result = DockerExecutionEngine.toExecutionResult(
+                runner(line(0, "MLE", 0, 9, 200, 210, 98000, "", "")), 1, 1000L, 3000L, 96L * 1024L, PYTHON);
+
+        assertTrue(result.getDiagnostic().startsWith("Memory Limit Exceeded\nKilled after using up the 96 MB memory limit"),
+                result.getDiagnostic());
     }
 
     @Test
