@@ -9,10 +9,10 @@
 runner 对每个用例：
 
 1. 读 `.cases/<i>.in`（标准输入）和 `.cases/<i>.args`（追加参数，旧接口用），fork 出子进程；
-2. 子进程：`setsid` 自成进程组；标准输入接到用例文件，标准输出、标准错误接到管道；`oom_score_adj = 1000`（内存不够先杀它）；设 `RLIMIT_CPU`（兜底）、`RLIMIT_FSIZE`、`RLIMIT_CORE`、`RLIMIT_STACK`（256MB，C++ 深递归不会因为 8MB 默认栈崩）；降到 nobody（65534），`PR_SET_NO_NEW_PRIVS`；然后 exec；
+2. 子进程：`setsid` 自成进程组；标准输入接到用例文件，标准输出、标准错误接到管道；`oom_score_adj = 1000`（内存不够先杀它；运行容器是 -1000，runner 和 1 号进程不会被杀，调高不需要特权）；设 `RLIMIT_CPU`（兜底）、`RLIMIT_FSIZE`、`RLIMIT_CORE`、`RLIMIT_STACK`（256MB，C++ 深递归不会因为 8MB 默认栈崩）；降到 nobody（65534），`PR_SET_NO_NEW_PRIVS`；然后 exec；
 3. 父进程每 10ms 轮询：读管道（标准输出超过 1MB 判输出超限并杀掉，标准错误只留前 64KB）；从 `/proc/<pid>/stat` 读 CPU 时间，超过上限就杀；墙钟超过上限（CPU 上限 ×2 + 1 秒）也杀，兜住只睡眠的程序；
 4. 用 `wait4` 取这个子进程的 `rusage`：**时间 = utime + stime**，**内存 = ru_maxrss**；
-5. 判结论：被掐断或 CPU 超限 → TLE；容器 cgroup 的 `memory.events` 里 `oom_kill` 变多 → MLE；被信号杀掉或退出码非 0 → RE；exec 失败 → SE；
+5. 判结论：被 SIGKILL 结束时先等容器的内存用量降下来（用户程序被 OOM 杀掉以后内存过一会儿才还回来，这期间 runner 自己申请内存会失败），最多 1 秒；被掐断或 CPU 超限 → TLE；容器 cgroup 的 `memory.events` 里 `oom_kill` 变多 → MLE（读不到计数时，没人发的 SIGKILL 也判 MLE）；被信号杀掉或退出码非 0 → RE；exec 失败 → SE；
 6. 清理：杀掉进程组；在容器里再 `kill(-1, SIGKILL)` 杀掉除 1 号进程和自己以外的全部（防 `setsid` 逃出进程组的后台进程）。runner 自己是 subreaper，孤儿进程挂到它名下，所以能全部收尸，不会留下僵尸占进程数；以 nobody 身份清空 `/tmp`。
 
 每个用例往标准输出写一行 JSON（输出用 base64）。用户程序的标准输出是另一根管道，拿不到这个通道，伪造不了结果；它以 nobody 运行，也杀不掉、调试不了 root 身份的 runner（runner 还设了 `PR_SET_DUMPABLE = 0`）。

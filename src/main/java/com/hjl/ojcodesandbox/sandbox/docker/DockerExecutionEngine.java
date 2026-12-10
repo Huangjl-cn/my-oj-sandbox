@@ -85,10 +85,15 @@ public class DockerExecutionEngine {
 
     /**
      * 编译容器里进程的 oom_score_adj：机器内存不够时内核先杀编译器，保住 MySQL、后端和沙箱自己。
-     * 运行容器不设：Docker 会把它也用在 docker exec 起的 runner 上，runner 和用户程序一样是 1000 的话，
-     * 容器内存用光时内核可能杀掉 runner（结果丢了，判成系统错误）。用户程序由 runner 自己设成 1000，见 runner/oj-runner.c
      */
     static final int COMPILE_OOM_SCORE_ADJ = 1000;
+
+    /**
+     * 运行容器的 oom_score_adj：Docker 把它用在 1 号进程和 docker exec 起的 runner 上，-1000 是内核不会因为内存不够杀它们。
+     * 用户程序由 runner 设成 1000（调高不需要特权），是容器里唯一会被杀的。用户程序被杀以后内存过一会儿才还回来，
+     * 这期间 runner 再申请内存会再触发一次 OOM：以前 runner 和 1 号进程是 0，内核会杀掉其中一个，结果就丢了（判成系统错误）
+     */
+    static final int RUN_OOM_SCORE_ADJ = -1000;
 
     private static final long CPU_LIMIT = 1_000_000_000L;
 
@@ -581,9 +586,7 @@ public class DockerExecutionEngine {
             binds.add(new Bind(languageDefinition.getCompileCacheVolumeName(),
                     new Volume(languageDefinition.getCompileCacheVolumePath()), AccessMode.rw));
         }
-        if (runner == null) {
-            hostConfig.withOomScoreAdj(COMPILE_OOM_SCORE_ADJ);
-        }
+        hostConfig.withOomScoreAdj(runner == null ? COMPILE_OOM_SCORE_ADJ : RUN_OOM_SCORE_ADJ);
         if (runner != null) {
             binds.add(new Bind(runner.toString(), new Volume(CONTAINER_RUNNER_PATH), AccessMode.ro));
             hostConfig.withCapDrop(Capability.ALL)

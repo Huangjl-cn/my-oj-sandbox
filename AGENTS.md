@@ -42,7 +42,7 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - `application-dev.yml`：内置**开发专用**公钥（key-id `sandbox-key-dev-2026`，对应私钥已公开，与 my-oj-backend 的 dev 私钥配对），默认只监听 127.0.0.1（`SERVER_ADDRESS` 可覆盖）。
 - `application-prod.yml`：生产公钥（key-id `sandbox-key-prod-2026`）。公钥不是秘密，可以入库；轮换需要重新打包部署。
 - 服务器上由 systemd 环境文件设置 `SPRING_PROFILES_ACTIVE=prod`（见 `deploy/install-oj-sandbox.sh`）。
-- 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。运行容器的内存上限来自请求的 `memoryLimit`（KB，不传 256MB，夹在 64MB 到 256MB 之间），编译容器固定 512MB；编译容器的 `oom_score_adj` 是 1000（机器内存不够时内核先杀编译器）；运行容器不设，runner 保持 0、用户程序由 runner 设成 1000：Docker 会把容器的 `oom_score_adj` 也用在 `docker exec` 起的 runner 上，runner 也是 1000 的话，容器内存用光时可能被杀的是 runner（结果丢了，判成系统错误）。Java 运行时的堆上限是容器内存的 60%（`-XX:MaxRAMPercentage`）。
+- 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。运行容器的内存上限来自请求的 `memoryLimit`（KB，不传 256MB，夹在 64MB 到 256MB 之间），编译容器固定 512MB；编译容器的 `oom_score_adj` 是 1000（机器内存不够时内核先杀编译器）；运行容器是 -1000（Docker 把它用在 1 号进程和 `docker exec` 起的 runner 上），用户程序由 runner 设成 1000，是容器里唯一会被 OOM 杀掉的。用户程序被杀以后内存过一会儿才还回来，runner 先等容器的用量降下来（`wait_for_memory_release`）再读 OOM 计数、写结果；以前 runner 和 1 号进程是 0，这期间 runner 再申请内存会让内核杀掉其中一个，结果丢失、判成系统错误。Java 运行时的堆上限是容器内存的 60%（`-XX:MaxRAMPercentage`）。
 - 同一时间最多编译 2 份代码（`CompileSlots`，直接 include nlohmann/json 的 C++ 代码占满 2 份），等名额最多 30 秒，等不到返回系统错误。后端的调用超时必须大于“等名额上限 + 编译超时 + 用例数 × (墙钟上限 + 1 秒)”。
 - 同时处理的执行请求最多 `codesandbox.max-concurrent-requests` 个（默认 4），多出来的返回 503、不读请求体；后端把 503 当作沙箱暂时没结果，提交退回排队。
 - 生产 profile 启动时删掉带 `oj-code-sandbox` 标签的容器（上次异常退出时留下的，`codesandbox.remove-leftover-containers`）；本机开发和测试不开。
