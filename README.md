@@ -199,6 +199,7 @@ curl -X POST http://127.0.0.1:8100/executeCode \
 | `codesandbox.runner-path` | 空 | 宿主机上 oj-runner 的路径（`CODESANDBOX_RUNNER_PATH`）；留空时先找 jar 旁边的 `runner/oj-runner`，再找 `runner/build/oj-runner` |
 | `codesandbox.auth.*` | 按 profile | 验签用的 key-id 和公钥；`codesandbox.auth.enabled=false` 只用于本地调试 |
 | `codesandbox.remove-leftover-containers` | 生产 `true`，其他 `false` | 启动时删掉上次异常退出时留下的容器（只删本服务打了标签的） |
+| `codesandbox.max-concurrent-requests` | `4` | 同时处理的执行请求最多几个，多出来的返回 503、不读请求体（`ExecutionLimitFilter`）；后端正常最多同时发 2 个 |
 
 CPU、进程数、编译超时（30 秒）、同时编译的份数（2）、输出大小等资源限制是 `DockerExecutionEngine` 里的常量，全语言统一；每个用例的 CPU 时间上限来自请求的 `timeLimit`，运行容器的内存上限来自请求的 `memoryLimit`（不传 256MB，最多 256MB），编译容器 512MB。
 

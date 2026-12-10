@@ -11,7 +11,7 @@
 ## 目录结构
 
 - `src/main/java/com/hjl/ojcodesandbox/`：
-  - `controller/`：HTTP 接口（`/health`、`/executeCode`）；
+  - `controller/`：HTTP 接口（`/health`、`/executeCode`）和同时处理的执行请求数上限 `ExecutionLimitFilter`（排在验签之前，超了 503）；
   - `auth/`：ECDSA 请求签名验签过滤器 `SandboxAuthFilter`；
   - `model/`：请求、响应和枚举；
   - `sandbox/dispatch`：分发器和语言注册表；`sandbox/docker`：执行引擎；`sandbox/language`：各语言实现；`sandbox/result`：结果模型、诊断清洗、响应工厂；
@@ -44,6 +44,7 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - 服务器上由 systemd 环境文件设置 `SPRING_PROFILES_ACTIVE=prod`（见 `deploy/install-oj-sandbox.sh`）。
 - 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。运行容器的内存上限来自请求的 `memoryLimit`（KB，不传 256MB，夹在 64MB 到 256MB 之间），编译容器固定 512MB；两种容器的 `oom_score_adj` 都是 1000，机器内存不够时内核先杀它们。Java 运行时的堆上限是容器内存的 60%（`-XX:MaxRAMPercentage`）。
 - 同一时间最多编译 2 份代码（`CompileSlots`，直接 include nlohmann/json 的 C++ 代码占满 2 份），等名额最多 30 秒，等不到返回系统错误。后端的调用超时必须大于“等名额上限 + 编译超时 + 用例数 × (墙钟上限 + 1 秒)”。
+- 同时处理的执行请求最多 `codesandbox.max-concurrent-requests` 个（默认 4），多出来的返回 503、不读请求体；后端把 503 当作沙箱暂时没结果，提交退回排队。
 - 生产 profile 启动时删掉带 `oj-code-sandbox` 标签的容器（上次异常退出时留下的，`codesandbox.remove-leftover-containers`）；本机开发和测试不开。
 - `codesandbox.runner-path`（环境变量 `CODESANDBOX_RUNNER_PATH`）：宿主机上 oj-runner 的路径。留空时先找 jar 所在目录的 `runner/oj-runner`（部署包的布局），再找工作目录下的 `runner/build/oj-runner`。
 - 镜像名称和版本写在多处，修改时按 `docs/sandbox-images.md` 的“更新规则”同步；`deploy/docker/<目录>/` 下的内容变了就把镜像标签的 `r` 号加一。
