@@ -70,6 +70,11 @@ jobs:
           CODESANDBOX_RUNNER_PATH: ${{ github.workspace }}/runner/build/oj-runner
         run: mvn -B -ntp test -Dtest=DockerSandboxIntegrationTest
 
+      - name: 内核的 OOM 记录（内存超限时内核杀了哪个进程、各进程的 oom_score_adj）
+        if: always()
+        run: |
+          sudo dmesg | grep -E "invoked oom-killer|\] \[ *[0-9]+\]|oom-kill:|Killed process|Tasks state" | tail -n 120 || true
+
       - name: 测试失败时保存测试报告
         if: failure()
         uses: actions/upload-artifact@v7

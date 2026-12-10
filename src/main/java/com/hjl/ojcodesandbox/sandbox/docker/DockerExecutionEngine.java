@@ -84,10 +84,11 @@ public class DockerExecutionEngine {
     public static final long MAX_MEMORY_LIMIT_KB = 256L * 1024L;
 
     /**
-     * 编译、运行容器里进程的 oom_score_adj：机器内存不够时内核先杀它们（编译器、用户程序），保住 MySQL、后端和沙箱自己。
-     * runner 另外把用户程序设成 1000，见 runner/oj-runner.c
+     * 编译容器里进程的 oom_score_adj：机器内存不够时内核先杀编译器，保住 MySQL、后端和沙箱自己。
+     * 运行容器不设：Docker 会把它也用在 docker exec 起的 runner 上，runner 和用户程序一样是 1000 的话，
+     * 容器内存用光时内核可能杀掉 runner（结果丢了，判成系统错误）。用户程序由 runner 自己设成 1000，见 runner/oj-runner.c
      */
-    static final int CONTAINER_OOM_SCORE_ADJ = 1000;
+    static final int COMPILE_OOM_SCORE_ADJ = 1000;
 
     private static final long CPU_LIMIT = 1_000_000_000L;
 
@@ -568,7 +569,6 @@ public class DockerExecutionEngine {
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withMemory(memoryBytes)
                 .withMemorySwap(memoryBytes)
-                .withOomScoreAdj(CONTAINER_OOM_SCORE_ADJ)
                 .withNanoCPUs(cpuLimit)
                 .withPidsLimit(PID_LIMIT)
                 .withReadonlyRootfs(true)
@@ -580,6 +580,9 @@ public class DockerExecutionEngine {
         if (runner == null && languageDefinition.getCompileCacheVolume() != null) {
             binds.add(new Bind(languageDefinition.getCompileCacheVolumeName(),
                     new Volume(languageDefinition.getCompileCacheVolumePath()), AccessMode.rw));
+        }
+        if (runner == null) {
+            hostConfig.withOomScoreAdj(COMPILE_OOM_SCORE_ADJ);
         }
         if (runner != null) {
             binds.add(new Bind(runner.toString(), new Volume(CONTAINER_RUNNER_PATH), AccessMode.ro));
