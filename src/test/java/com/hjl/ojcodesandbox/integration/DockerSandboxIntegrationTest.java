@@ -812,7 +812,7 @@ class DockerSandboxIntegrationTest {
     }
 
     /**
-     * 验证两个吃满内存的程序同时跑时都只判内存超限，沙箱照常接着判别的提交。
+     * 验证两个吃满内存的程序同时跑时都只判内存超限，沙箱照常接着判别的提交。跑几轮：判错（比如 runner 自己被杀）往往是偶发的。
      */
     @Test
     void memoryHungryProgramsRunningTogetherOnlyFailThemselves() throws Exception {
@@ -821,15 +821,17 @@ class DockerSandboxIntegrationTest {
                 + "    chunks.append(b'x' * (16 * 1024 * 1024))";
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            List<Future<ExecuteCodeResponse>> runs = new ArrayList<>();
-            for (int i = 0; i < 2; i++) {
-                runs.add(pool.submit(() -> execute("python", hog, Collections.singletonList(inputCase("")))));
-            }
-            for (Future<ExecuteCodeResponse> run : runs) {
-                ExecuteCodeResponse response = run.get(120, TimeUnit.SECONDS);
-                assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), response.getStatus());
-                assertTrue(response.getJudgeInfo().getMessage().startsWith("Memory Limit Exceeded"),
-                        response.getJudgeInfo().getMessage());
+            for (int round = 0; round < 3; round++) {
+                List<Future<ExecuteCodeResponse>> runs = new ArrayList<>();
+                for (int i = 0; i < 2; i++) {
+                    runs.add(pool.submit(() -> execute("python", hog, Collections.singletonList(inputCase("")))));
+                }
+                for (Future<ExecuteCodeResponse> run : runs) {
+                    ExecuteCodeResponse response = run.get(120, TimeUnit.SECONDS);
+                    String message = "round " + round + ": " + response.getJudgeInfo().getMessage();
+                    assertEquals(ExecuteStatusEnum.RUNTIME_ERROR.getValue(), response.getStatus(), message);
+                    assertTrue(response.getJudgeInfo().getMessage().startsWith("Memory Limit Exceeded"), message);
+                }
             }
         } finally {
             pool.shutdownNow();

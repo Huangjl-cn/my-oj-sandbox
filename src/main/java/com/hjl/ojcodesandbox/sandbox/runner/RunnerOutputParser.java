@@ -134,7 +134,7 @@ public final class RunnerOutputParser {
 
     private static boolean isBlank(byte[] output, int start, int end) {
         for (int i = start; i < end; i++) {
-            if (output[i] > ' ') {
+            if ((output[i] & 0xFF) > ' ') {
                 return false;
             }
         }
