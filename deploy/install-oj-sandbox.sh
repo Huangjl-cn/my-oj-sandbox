@@ -19,8 +19,11 @@ UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
 SERVER_ADDRESS="${SERVER_ADDRESS:-0.0.0.0}"
 SERVER_PORT="${SERVER_PORT:-8100}"
-JAVA_XMS="${JAVA_XMS:-128m}"
-JAVA_XMX="${JAVA_XMX:-512m}"
+# 内存：沙箱、MySQL、后端和用户代码容器在同一台 1.6GB 内存的机器上。堆 192m 够用（大的数据不多复制，
+# 同时最多处理 4 个请求）；堆用光直接退出，由 systemd 重启；整个服务最多 MEMORY_MAX，超了内核只杀沙箱自己
+JAVA_XMS="${JAVA_XMS:-64m}"
+JAVA_XMX="${JAVA_XMX:-192m}"
+MEMORY_MAX="${MEMORY_MAX:-384M}"
 
 SCRIPT_DIRECTORY="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 APPLICATION_DIRECTORY="${APPLICATION_DIRECTORY:-${SCRIPT_DIRECTORY}}"
@@ -62,8 +65,9 @@ The script is offline. The directory containing install.sh must contain:
 Optional environment variables:
   SERVER_ADDRESS  Spring Boot bind address (default: 0.0.0.0)
   SERVER_PORT     Spring Boot port (default: 8100)
-  JAVA_XMS        JVM initial heap (default: 128m)
-  JAVA_XMX        JVM maximum heap (default: 512m)
+  JAVA_XMS        JVM initial heap (default: 64m)
+  JAVA_XMX        JVM maximum heap (default: 192m)
+  MEMORY_MAX      systemd MemoryMax of the service (default: 384M)
 EOF
 }
 
@@ -216,7 +220,8 @@ CODESANDBOX_RUNNER_PATH=${CURRENT_RELEASE_LINK}/runner/oj-runner
 LOGGING_FILE_PATH=${LOG_DIRECTORY}
 SERVER_ADDRESS=${SERVER_ADDRESS}
 SERVER_PORT=${SERVER_PORT}
-JAVA_TOOL_OPTIONS="-Xms${JAVA_XMS} -Xmx${JAVA_XMX} -Dfile.encoding=UTF-8"
+JAVA_TOOL_OPTIONS="-Xms${JAVA_XMS} -Xmx${JAVA_XMX} -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=64m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8"
+MALLOC_ARENA_MAX=2
 EOF
     chown root:"${SERVICE_GROUP}" "${ENVIRONMENT_FILE}"
     chmod 0640 "${ENVIRONMENT_FILE}"
@@ -249,6 +254,7 @@ EnvironmentFile=${ENVIRONMENT_FILE}
 ExecStart=${CURRENT_RELEASE_LINK}/runtime/java8/bin/java -jar ${CURRENT_RELEASE_LINK}/oj-code-sandbox.jar
 Restart=on-failure
 RestartSec=5s
+MemoryMax=${MEMORY_MAX}
 TimeoutStopSec=30s
 KillSignal=SIGTERM
 StandardOutput=journal

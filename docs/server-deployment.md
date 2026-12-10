@@ -114,16 +114,19 @@ Java 环境变量只对 `oj-code-sandbox.service` 生效，不修改服务器默
 
 ## 安装参数
 
-默认监听 `0.0.0.0:8100`，JVM 堆大小为 `128m` 到 `512m`。可以在安装时覆盖：
+默认监听 `0.0.0.0:8100`，JVM 堆 `64m` 到 `192m`（SerialGC，元空间最多 128m，堆用光直接退出、由 systemd 重启），`MALLOC_ARENA_MAX=2`，整个服务的内存上限（systemd `MemoryMax`）384M。沙箱、MySQL、后端和用户代码容器在同一台 1.6GB 内存的机器上，这些上限按后端仓库的内存预算定（见 my-oj-backend 的 AGENTS.md「部署」）。可以在安装时覆盖：
 
 ```bash
 sudo \
   SERVER_ADDRESS=0.0.0.0 \
   SERVER_PORT=8100 \
-  JAVA_XMS=128m \
-  JAVA_XMX=512m \
+  JAVA_XMS=64m \
+  JAVA_XMX=192m \
+  MEMORY_MAX=384M \
   bash oj-sandbox/install.sh
 ```
+
+环境文件（`/etc/oj-code-sandbox/oj-code-sandbox.env`）和 systemd 单元只在运行安装脚本时写，自动部署只换版本目录、重启服务；改了这些参数要重新运行安装脚本。
 
 通过安全组或防火墙限制只有 OJ 后端能够访问 `8100` 端口。
 
