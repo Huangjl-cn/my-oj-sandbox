@@ -10,6 +10,11 @@ server:
 # IDE 运行时加 VM 参数 -Dspring.profiles.active=dev；服务器由 systemd 环境文件设为 prod。
 
 codesandbox:
+  # 用例输入的缓存（v2 接口 /v2/executeCode，见 CaseInputCache）：按标准输入的 SHA-256 存在磁盘上，判题请求只带指纹。
+  # 目录留空时用系统临时目录下的 oj-sandbox-case-cache；总量超过上限时删最久没用的
+  case-cache:
+    dir: ${CODESANDBOX_CASE_CACHE_DIR:}
+    max-bytes: 268435456
   # 宿主机上 oj-runner 的路径，只读挂进运行容器。留空时先找 jar 所在目录的 runner/oj-runner（部署包的布局），
   # 再找工作目录下的 runner/build/oj-runner（本地 runner/build.sh 的产物）
   runner-path: ${CODESANDBOX_RUNNER_PATH:}

@@ -27,6 +27,8 @@ public class ExecutionLimitFilter implements Filter {
 
     private static final String EXECUTE_PATH = "/executeCode";
 
+    private static final String EXECUTE_V2_PATH = "/v2/executeCode";
+
     private final Semaphore permits;
 
     public ExecutionLimitFilter(@Value("${codesandbox.max-concurrent-requests:4}") int maxConcurrentRequests) {
@@ -39,7 +41,8 @@ public class ExecutionLimitFilter implements Filter {
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
             throws IOException, ServletException {
-        if (!EXECUTE_PATH.equals(((HttpServletRequest) request).getRequestURI())) {
+        String path = ((HttpServletRequest) request).getRequestURI();
+        if (!EXECUTE_PATH.equals(path) && !EXECUTE_V2_PATH.equals(path)) {
             chain.doFilter(request, response);
             return;
         }

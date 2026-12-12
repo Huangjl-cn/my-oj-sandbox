@@ -1,10 +1,13 @@
 package com.hjl.ojcodesandbox.controller;
 
+import com.hjl.ojcodesandbox.model.ExecuteCaseRequest;
 import com.hjl.ojcodesandbox.model.ExecuteCodeRequest;
 import com.hjl.ojcodesandbox.model.ExecuteCodeResponse;
 import com.hjl.ojcodesandbox.model.JudgeInfo;
 import com.hjl.ojcodesandbox.model.QuestionSubmitLanguageEnum;
+import com.hjl.ojcodesandbox.sandbox.cache.CaseInputCache;
 import com.hjl.ojcodesandbox.sandbox.dispatch.DockerCodeSandboxDispatcher;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
@@ -17,6 +20,8 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,6 +40,58 @@ class MainControllerTest {
 
     @MockBean
     private DockerCodeSandboxDispatcher dockerCodeSandboxDispatcher;
+
+    @MockBean
+    private CaseInputCache caseInputCache;
+
+    private static final String HASH = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    @Test
+    void v2AnswersWithTheMissingInputsAndDoesNotRunAnything() throws Exception {
+        when(caseInputCache.resolve(any())).thenReturn(Collections.singletonList(HASH));
+
+        mockMvc.perform(post("/v2/executeCode")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cases\":[{\"inputHash\":\"" + HASH + "\"}],\"code\":\"source\",\"language\":\"java\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.missing[0]").value(HASH));
+
+        verify(dockerCodeSandboxDispatcher, never()).executeCode(any());
+    }
+
+    @Test
+    void v2RunsOnceEveryInputIsCached() throws Exception {
+        when(caseInputCache.resolve(any())).thenReturn(Collections.emptyList());
+        when(dockerCodeSandboxDispatcher.executeCode(any())).thenReturn(ExecuteCodeResponse.builder()
+                .outputList(Collections.singletonList("3")).status(1).judgeInfo(new JudgeInfo()).build());
+
+        mockMvc.perform(post("/v2/executeCode")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cases\":[{\"inputHash\":\"" + HASH + "\"}],\"code\":\"source\",\"language\":\"java\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outputList[0]").value("3"));
+
+        ArgumentCaptor<List<ExecuteCaseRequest>> cases = listCaptor();
+        verify(caseInputCache).resolve(cases.capture());
+        assertEquals(HASH, cases.getValue().get(0).getInputHash());
+    }
+
+    @Test
+    void v2RefusesAnInputThatDoesNotMatchItsHash() throws Exception {
+        when(caseInputCache.resolve(any())).thenThrow(new IllegalArgumentException("inputHash does not match the input"));
+
+        mockMvc.perform(post("/v2/executeCode")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cases\":[{\"input\":\"1\",\"inputHash\":\"" + HASH + "\"}],\"code\":\"source\",\"language\":\"java\"}"))
+                .andExpect(status().isBadRequest());
+
+        verify(dockerCodeSandboxDispatcher, never()).executeCode(any());
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static ArgumentCaptor<List<ExecuteCaseRequest>> listCaptor() {
+        return (ArgumentCaptor) ArgumentCaptor.forClass(List.class);
+    }
 
     @ParameterizedTest
     @EnumSource(QuestionSubmitLanguageEnum.class)

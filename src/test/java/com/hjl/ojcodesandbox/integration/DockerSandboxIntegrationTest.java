@@ -241,6 +241,43 @@ class DockerSandboxIntegrationTest {
     }
 
     /**
+     * v2 接口：只带指纹时缓存里没有就回 409，带上原文跑一次以后，只带指纹也能跑，结果一样。
+     * 输入里带一行随机内容，不会碰上前面跑过的缓存
+     */
+    @Test
+    void v2RunsCachedInputsOnceTheyWereSent() throws IOException {
+        String input = "5\n6\n" + java.util.UUID.randomUUID() + "\n";
+        String hash = com.hjl.ojcodesandbox.sandbox.cache.CaseInputCache.sha256Hex(
+                input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String code = "a = int(input())\nb = int(input())\nprint(a + b, end='')";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        ResponseEntity<String> missing = restTemplate.postForEntity("/v2/executeCode", new HttpEntity<>(
+                v2Request(code, ExecuteCaseRequest.builder().inputHash(hash).build()), headers), String.class);
+        assertEquals(HttpStatus.CONFLICT, missing.getStatusCode(), "Response body: " + missing.getBody());
+        assertEquals(hash, objectMapper.readTree(missing.getBody()).get("missing").get(0).asText());
+
+        ResponseEntity<String> sent = restTemplate.postForEntity("/v2/executeCode", new HttpEntity<>(
+                v2Request(code, ExecuteCaseRequest.builder().input(input).inputHash(hash).build()), headers), String.class);
+        assertEquals(HttpStatus.OK, sent.getStatusCode(), "Response body: " + sent.getBody());
+        assertEquals("11", objectMapper.readValue(sent.getBody(), ExecuteCodeResponse.class).getOutputList().get(0));
+
+        ResponseEntity<String> cached = restTemplate.postForEntity("/v2/executeCode", new HttpEntity<>(
+                v2Request(code, ExecuteCaseRequest.builder().inputHash(hash).build()), headers), String.class);
+        assertEquals(HttpStatus.OK, cached.getStatusCode(), "Response body: " + cached.getBody());
+        assertEquals("11", objectMapper.readValue(cached.getBody(), ExecuteCodeResponse.class).getOutputList().get(0));
+    }
+
+    private static ExecuteCodeRequest v2Request(String code, ExecuteCaseRequest executeCase) {
+        return ExecuteCodeRequest.builder()
+                .language("python")
+                .code(code)
+                .cases(Collections.singletonList(executeCase))
+                .build();
+    }
+
+    /**
      * 验证每种语言执行完都删掉了自己的工作目录：编译容器里以 root 写出的目录（例如 Python 的 __pycache__），
      * 沙箱服务的账号删不掉，会一直留在 tmpCode 下。
      */
