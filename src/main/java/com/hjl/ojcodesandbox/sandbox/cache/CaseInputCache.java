@@ -30,7 +30,8 @@ import java.util.regex.Pattern;
  * 顺便存进缓存。
  *
  * <p>总量超过 codesandbox.case-cache.max-bytes 时，按最后用到的时间删最旧的，删到上限的九成。
- * 删掉了也没关系，下次补发就是。缓存在磁盘上，沙箱重启后还在。
+ * 删掉了也没关系，下次补发就是。默认放在工作目录下的 case-cache（服务器上是 /var/lib/oj-code-sandbox，和 tmpCode 一样
+ * 在磁盘上、服务有写权限），沙箱重启后还在。不放系统临时目录：服务开了 PrivateTmp，重启就清空，而且服务器的 /tmp 是内存盘。
  */
 @Slf4j
 @Component
@@ -52,7 +53,7 @@ public class CaseInputCache {
             throw new IllegalArgumentException("codesandbox.case-cache.max-bytes 必须 > 0");
         }
         this.directory = dir == null || dir.trim().isEmpty()
-                ? Paths.get(System.getProperty("java.io.tmpdir"), "oj-sandbox-case-cache")
+                ? Paths.get(System.getProperty("user.dir"), "case-cache")
                 : Paths.get(dir.trim());
         this.maxBytes = maxBytes;
         Files.createDirectories(directory);

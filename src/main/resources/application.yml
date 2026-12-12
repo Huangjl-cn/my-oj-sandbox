@@ -11,7 +11,8 @@ server:
 
 codesandbox:
   # 用例输入的缓存（v2 接口 /v2/executeCode，见 CaseInputCache）：按标准输入的 SHA-256 存在磁盘上，判题请求只带指纹。
-  # 目录留空时用系统临时目录下的 oj-sandbox-case-cache；总量超过上限时删最久没用的
+  # 目录留空时用工作目录下的 case-cache（服务器上在 /var/lib/oj-code-sandbox，磁盘上；不用 /tmp：服务开了 PrivateTmp，
+  # 重启就清空，服务器的 /tmp 还是内存盘）；总量超过上限时删最久没用的
   case-cache:
     dir: ${CODESANDBOX_CASE_CACHE_DIR:}
     max-bytes: 268435456
