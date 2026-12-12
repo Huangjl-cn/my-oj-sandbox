@@ -114,7 +114,7 @@ Java 环境变量只对 `oj-code-sandbox.service` 生效，不修改服务器默
 
 ## 安装参数
 
-默认监听 `0.0.0.0:8100`，JVM 堆 `64m` 到 `192m`（SerialGC，元空间最多 128m，堆用光直接退出、由 systemd 重启），`MALLOC_ARENA_MAX=2`，整个服务的内存上限（systemd `MemoryMax`）384M。沙箱、MySQL、后端和用户代码容器在同一台 1.6GB 内存的机器上，这些上限按后端仓库的内存预算定（见 my-oj-backend 的 AGENTS.md「部署」）。可以在安装时覆盖：
+默认监听 `0.0.0.0:8100`，JVM 堆 `64m` 到 `192m`（SerialGC，元空间最多 128m，堆用光直接退出、由 systemd 重启），`MALLOC_ARENA_MAX=2`，整个服务的内存上限（systemd `MemoryMax`）384M。沙箱、MySQL、后端和用户代码容器在同一台 4GB 内存的机器上，这些上限按后端仓库的内存预算定（见 my-oj-backend 的 AGENTS.md「部署」）。可以在安装时覆盖：
 
 ```bash
 sudo \

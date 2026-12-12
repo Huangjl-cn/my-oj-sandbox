@@ -71,7 +71,7 @@ nlohmann/json 整个写在头文件里，用户代码每 include 一次就要把
 
 编译命令（`DockerCppCodeSandbox`）：
 
-- `-include bits/stdc++.h`，预编译头在 `/opt/oj/pch`：所有代码先带上预编译好的标准库，用户自己怎么写 include 都不用再解析它（不写 include 也能用标准库，和 LeetCode 一样）。预编译头只在编译参数一致时才会被用上，Dockerfile 的 `CXXFLAGS` 要和编译命令里的一致（`LanguageDefinitionsTest` 检查），用不上时不报错，只是变慢。
+- `-include bits/stdc++.h`，预编译头在 `/opt/oj/pch`：所有代码先带上预编译好的标准库，用户自己怎么写 include 都不用再解析它（不写 include 也能用标准库，和 LeetCode 一样）。预编译头只在编译参数一致时才会被用上，Dockerfile 的 `CXXFLAGS` 要和编译命令里的一致（`LanguageDefinitionsTest` 检查），用不上时不报错，只是变慢。预编译头有 111MB，编译时它和编译器（一共约 120～160MB）都要留在内存里（文件缓存）；整机内存紧、放不下时会被挤掉又读回来，反复读盘，编译从 1 秒多变成 30 秒超时（2026-12 在 1.6GB 的机器上遇到过，升到 4GB 后恢复）。
 - `--param ggc-min-expand=10 --param ggc-min-heapsize=32768`：让 GCC 勤回收内存，编译重的代码时内存峰值低得多（直接 include nlohmann/json 的代码从 266MB 降到 146MB），正常代码几乎不受影响。
 - `-loj`：链接读写库，没用到时不会带进来。
 
