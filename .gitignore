@@ -51,3 +51,5 @@ Thumbs.db
 # Python 字节码（本地试运行判题读写库时生成）
 __pycache__/
 *.pyc
+# 用例输入的缓存（CaseInputCache 的默认目录）
+/case-cache/

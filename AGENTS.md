@@ -11,7 +11,8 @@
 ## 目录结构
 
 - `src/main/java/com/hjl/ojcodesandbox/`：
-  - `controller/`：HTTP 接口（`/health`、`/executeCode`）和同时处理的执行请求数上限 `ExecutionLimitFilter`（排在验签之前，超了 503）；
+  - `controller/`：HTTP 接口（`/health`、`/executeCode`、`/v2/executeCode`）和同时处理的执行请求数上限 `ExecutionLimitFilter`（排在验签之前，超了 503，两个执行接口一起算）；
+  - `sandbox/cache`：用例输入的缓存 `CaseInputCache`（v2 接口：按标准输入的 SHA-256 存在磁盘上，判题请求只带指纹，缺的回 409 让后端补发，规则见后端仓库的 `docs/sandbox-contract.md`）；
   - `auth/`：ECDSA 请求签名验签过滤器 `SandboxAuthFilter`；
   - `model/`：请求、响应和枚举；
   - `sandbox/dispatch`：分发器和语言注册表；`sandbox/docker`：执行引擎；`sandbox/language`：各语言实现；`sandbox/result`：结果模型、诊断清洗、响应工厂；
@@ -45,6 +46,7 @@ bash deploy/package-oj-sandbox.sh       # 生成离线部署包 deploy/oj-sandbo
 - 资源限制（内存、CPU、PID、编译超时、输出大小、栈大小、运行时降到的 nobody 身份）是 `DockerExecutionEngine` 中的常量，全语言统一。每个用例的 CPU 时间上限来自请求的 `timeLimit`（不传 8000ms，最多 10000ms），墙钟上限是它的两倍加 1 秒。运行容器的内存上限来自请求的 `memoryLimit`（KB，不传 256MB，夹在 64MB 到 256MB 之间），编译容器固定 512MB；编译容器的 `oom_score_adj` 是 1000（机器内存不够时内核先杀编译器）；运行容器是 -1000（Docker 把它用在 1 号进程和 `docker exec` 起的 runner 上），用户程序由 runner 设成 1000，是容器里唯一会被 OOM 杀掉的。用户程序被杀以后内存过一会儿才还回来，runner 先等容器的用量降下来（`wait_for_memory_release`）再读 OOM 计数、写结果；以前 runner 和 1 号进程是 0，这期间 runner 再申请内存会让内核杀掉其中一个，结果丢失、判成系统错误。Java 运行时的堆上限是容器内存的 60%（`-XX:MaxRAMPercentage`）。
 - 同一时间最多编译 2 份代码（`CompileSlots`，直接 include nlohmann/json 的 C++ 代码占满 2 份），等名额最多 30 秒，等不到返回系统错误。后端的调用超时必须大于“等名额上限 + 编译超时 + 用例数 × (墙钟上限 + 1 秒)”。
 - 同时处理的执行请求最多 `codesandbox.max-concurrent-requests` 个（默认 4），多出来的返回 503、不读请求体；后端把 503 当作沙箱暂时没结果，提交退回排队。
+- 用例输入的缓存：目录 `codesandbox.case-cache.dir`（环境变量 `CODESANDBOX_CASE_CACHE_DIR`，留空用工作目录下的 `case-cache`，服务器上是 `/var/lib/oj-code-sandbox/case-cache`，在磁盘上；不放 `/tmp`：服务开了 `PrivateTmp`，重启就清空，服务器的 `/tmp` 还是内存盘），总量上限 `codesandbox.case-cache.max-bytes`（默认 256MB，超了按最后用到的时间删最旧的，删到九成）。缓存里的文件直接复制成用例的输入（`DockerExecutionEngine.writeCases`），不读进内存。
 - 生产 profile 启动时删掉带 `oj-code-sandbox` 标签的容器（上次异常退出时留下的，`codesandbox.remove-leftover-containers`）；本机开发和测试不开。
 - `codesandbox.runner-path`（环境变量 `CODESANDBOX_RUNNER_PATH`）：宿主机上 oj-runner 的路径。留空时先找 jar 所在目录的 `runner/oj-runner`（部署包的布局），再找工作目录下的 `runner/build/oj-runner`。
 - 镜像名称和版本写在多处，修改时按 `docs/sandbox-images.md` 的“更新规则”同步；`deploy/docker/<目录>/` 下的内容变了就把镜像标签的 `r` 号加一。

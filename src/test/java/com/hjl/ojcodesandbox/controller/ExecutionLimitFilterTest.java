@@ -67,6 +67,24 @@ class ExecutionLimitFilterTest {
     }
 
     @Test
+    void countsTheV2EndpointToo() throws Exception {
+        ExecutionLimitFilter filter = new ExecutionLimitFilter(1);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(new MockHttpServletRequest("POST", "/v2/executeCode"), new MockHttpServletResponse(),
+                (request, ignored) -> {
+                    try {
+                        filter.doFilter(new MockHttpServletRequest("POST", "/v2/executeCode"), response,
+                                (inner, innerResponse) -> {
+                                });
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+
+        assertEquals(503, response.getStatus());
+    }
+
+    @Test
     void rejectsANonPositiveLimit() {
         assertThrows(IllegalArgumentException.class, () -> new ExecutionLimitFilter(0));
     }

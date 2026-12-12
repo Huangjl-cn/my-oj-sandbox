@@ -37,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -505,8 +506,13 @@ public class DockerExecutionEngine {
         for (int index = 0; index < cases.size(); index++) {
             ExecuteCaseRequest executeCase = cases.get(index);
             Path inputFile = caseDirectory.resolve(index + ".in");
-            String input = executeCase.getInput() == null ? "" : executeCase.getInput();
-            Files.write(inputFile, input.getBytes(StandardCharsets.UTF_8));
+            if (executeCase.getInputFile() != null) {
+                // v2 接口：缓存里的输入直接复制过来，不读进内存
+                Files.copy(executeCase.getInputFile(), inputFile, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                String input = executeCase.getInput() == null ? "" : executeCase.getInput();
+                Files.write(inputFile, input.getBytes(StandardCharsets.UTF_8));
+            }
             makeReadable(inputFile, "rw-r--r--");
             List<String> args = executeCase.getArgs();
             if (args != null && !args.isEmpty()) {
@@ -520,6 +526,7 @@ public class DockerExecutionEngine {
             }
             executeCase.setInput(null);
             executeCase.setArgs(null);
+            executeCase.setInputFile(null);
         }
     }
 
